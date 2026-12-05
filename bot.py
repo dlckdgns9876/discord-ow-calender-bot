@@ -22,6 +22,7 @@ import owcs as owcs_module
 import owwc as owwc_module
 import owcs_international_exhibition as owcs_int_module
 import owcs_image
+import gcal_owcs
 
 load_dotenv()
 
@@ -42,6 +43,10 @@ async def on_ready():
         print(f"Failed to sync commands: {e}")
     if not check_owcs.is_running():
         check_owcs.start()
+    if gcal_owcs.is_configured() and not check_gcal.is_running():
+        check_gcal.start()
+    elif not gcal_owcs.is_configured():
+        print("GCAL: .env 에 GCAL_* 값이 없어 구글 캘린더 알림을 끕니다")
 
 
 @tasks.loop(minutes=10)
@@ -218,6 +223,96 @@ async def before_check_owcs():
         print(f"OWCS: 캐시 유효 — {int(remaining)}초 후 첫 API 호출 예정")
     else:
         await asyncio.sleep(60)
+
+
+# ── 구글 캘린더(OWTICS 구독) 기반 OWCS 알림 ────────────────
+
+async def _broadcast(channels, tag: str, **kwargs) -> bool:
+    sent = False
+    for guild_id, channel_id in channels:
+        ch = bot.get_channel(channel_id)
+        try:
+            if ch is None:
+                ch = await bot.fetch_channel(channel_id)
+            await ch.send(**kwargs)
+            sent = True
+        except discord.Forbidden:
+            print(f"{tag}: 채널 {channel_id} 권한 없음 (Missing Permissions)")
+        except Exception as e:
+            print(f"{tag}: 채널 {channel_id} 전송 실패: {e}")
+    return sent
+
+
+@tasks.loop(minutes=5)
+async def check_gcal():
+    try:
+        channels = await db.get_all_gcal_channels()
+        if not channels:
+            return
+        matches = await gcal_owcs.fetch_matches()
+
+        # 경기 30분 전 알림
+        for m in gcal_owcs.get_prematch_targets(matches):
+            key = f"gcal_pre_{m['id']}"
+            if await db.is_owcs_notified(key):
+                continue
+            embed = discord.Embed(title="🎮 OWCS 경기 30분 전 알림!", color=discord.Color.orange())
+            embed.add_field(name="대회", value=m["label"], inline=False)
+            embed.add_field(name="시작 시간", value=f"<t:{int(m['dt'].timestamp())}:t> (<t:{int(m['dt'].timestamp())}:R>)", inline=True)
+            embed.add_field(name="경기", value=gcal_owcs.matchup(m), inline=False)
+            embed.add_field(name="📺 공식 방송", value=f"[SOOP 바로가기]({owcs_module.SOOP_URL})", inline=False)
+            if await _broadcast(channels, "GCAL 경기전", embed=embed):
+                await db.mark_owcs_notified(key)
+
+        # 경기 결과 + 다음 일정 알림
+        for m in gcal_owcs.get_result_targets(matches):
+            key = f"gcal_res_{m['id']}"
+            if await db.is_owcs_notified(key):
+                continue
+            embed = discord.Embed(title="🏁 OWCS 경기 결과", color=discord.Color.green())
+            embed.add_field(name="대회", value=m["label"], inline=False)
+            embed.add_field(name="결과", value=gcal_owcs.matchup(m), inline=False)
+            upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
+            if upcoming:
+                embed.add_field(name="📅 다음 경기", value=gcal_owcs.schedule_lines(upcoming), inline=False)
+            if m["url"]:
+                embed.add_field(name="상세", value=f"[경기 정보]({m['url']})", inline=False)
+            embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과는 수 시간 늦게 반영될 수 있음")
+            if await _broadcast(channels, "GCAL 결과", embed=embed):
+                await db.mark_owcs_notified(key)
+    except Exception as e:
+        print(f"GCAL 알림 오류: {e}")
+
+
+@check_gcal.before_loop
+async def before_check_gcal():
+    await bot.wait_until_ready()
+
+
+@bot.tree.command(name="owcs캘린더알림설정", description="구글 캘린더 기반 OWCS 경기 전 알림·결과 알림을 받을 채널을 설정합니다")
+@discord.app_commands.describe(채널="알림을 받을 채널")
+async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
+    await db.set_gcal_channel(interaction.guild_id, 채널.id)
+    await interaction.response.send_message(
+        f"{채널.mention} 채널에 OWCS 경기 30분 전 알림과 경기 결과를 보냅니다.", ephemeral=True
+    )
+
+
+@bot.tree.command(name="owcs캘린더일정", description="구글 캘린더 기준 다가오는 OWCS 경기 일정을 보여줍니다")
+@discord.app_commands.describe(일수="며칠 뒤까지 볼지 (기본 7일)")
+async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
+    await interaction.response.defer()
+    if not gcal_owcs.is_configured():
+        await interaction.followup.send("구글 캘린더 연동이 설정되지 않았습니다 (.env 의 GCAL_* 값).", ephemeral=True)
+        return
+    upcoming = gcal_owcs.get_upcoming(await gcal_owcs.fetch_matches(), days=일수)
+    if not upcoming:
+        await interaction.followup.send(f"향후 {일수}일 내 예정된 경기가 없습니다.")
+        return
+    embed = discord.Embed(title=f"📅 OWCS 일정 (향후 {일수}일)", color=discord.Color.blurple(),
+                          description=gcal_owcs.schedule_lines(upcoming[:25]))
+    embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독)")
+    await interaction.followup.send(embed=embed)
 
 
 @bot.tree.command(name="ping", description="봇 응답 확인")

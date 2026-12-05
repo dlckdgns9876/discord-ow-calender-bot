@@ -50,6 +50,12 @@ async def init_db():
                 channel_id INTEGER NOT NULL
             )
         """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS gcal_channels (
+                guild_id   INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL
+            )
+        """)
         await db.commit()
 
 
@@ -138,6 +144,23 @@ async def set_owcs_int_channel(guild_id: int, channel_id: int):
 async def get_all_owcs_int_channels() -> list:
     async with aiosqlite.connect(DB_PATH) as db:
         async with db.execute("SELECT guild_id, channel_id FROM owcs_int_channels") as cur:
+            return await cur.fetchall()
+
+
+# ── 구글 캘린더(OWCS) 알림 채널 ───────────────────────────
+
+async def set_gcal_channel(guild_id: int, channel_id: int):
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT OR REPLACE INTO gcal_channels (guild_id, channel_id) VALUES (?, ?)",
+            (guild_id, channel_id),
+        )
+        await db.commit()
+
+
+async def get_all_gcal_channels() -> list:
+    async with aiosqlite.connect(DB_PATH) as db:
+        async with db.execute("SELECT guild_id, channel_id FROM gcal_channels") as cur:
             return await cur.fetchall()
 
 
