@@ -271,13 +271,17 @@ async def _broadcast(channels, tag: str, image: bytes | None = None, filename: s
 async def check_gcal():
     try:
         channels = await db.get_all_gcal_channels()
-        if not channels:
+        # 맵 알림: 서버마다 맵 알림 채널이 있으면 그쪽, 없으면 OWCS 알림 채널
+        map_channels = {g: c for g, c in channels}
+        map_channels.update({g: c for g, c in await db.get_all_map_channels()})
+        map_channels = list(map_channels.items())
+        if not channels and not map_channels:
             return
         matches = await gcal_owcs.fetch_matches()
         await _seed_liquipedia(matches)
 
         # 경기·특별 일정 시작 전 알림 (30분 전, 15분 전)
-        for m, lead, due in gcal_owcs.get_reminders(matches):
+        for m, lead, due in (gcal_owcs.get_reminders(matches) if channels else []):
             keys = [f"gcal_pre{l}_{m['id']}" for l in due]
             if lead == 30 and await db.is_owcs_notified(f"gcal_pre_{m['id']}"):
                 continue                     # 이전 버전(30분 전 알림만 있던 때)에 이미 보낸 것
@@ -308,12 +312,12 @@ async def check_gcal():
                 )
                 if png:
                     embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
-                if await _broadcast(channels, "맵 종료", image=png, filename=ALERT_IMG_NAME, embed=embed):
+                if await _broadcast(map_channels, "맵 종료", image=png, filename=ALERT_IMG_NAME, embed=embed):
                     for k in range(1, n + 1):          # 한꺼번에 여러 맵이 들어와도 한 번만
                         await db.mark_owcs_notified(f"map_{m['id']}_{k}")
 
         # 경기 결과 알림 — 이번에 새로 들어온 결과를 한 메시지로 묶음
-        new_results = [m for m in gcal_owcs.get_result_targets(matches)
+        new_results = [m for m in (gcal_owcs.get_result_targets(matches) if channels else [])
                        if not await db.is_owcs_notified(f"gcal_res_{m['id']}")]
         if new_results:
             upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
@@ -346,6 +350,27 @@ async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.Tex
     await db.set_gcal_channel(interaction.guild_id, 채널.id)
     await interaction.response.send_message(
         f"{채널.mention} 채널에 OWCS 경기·특별 일정 30분 전·15분 전 알림과 경기 결과를 보냅니다.", ephemeral=True
+    )
+
+
+@bot.tree.command(name="owcs맵알림설정", description="맵이 끝날 때마다 오는 세트 스코어 알림을 받을 채널을 따로 설정합니다")
+@discord.app_commands.describe(채널="맵 알림을 받을 채널")
+async def set_map_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
+    await db.set_map_channel(interaction.guild_id, 채널.id)
+    note = "" if MAP_ALERTS else "\n⚠️ 지금은 .env 의 MAP_ALERTS=0 이라 맵 알림이 꺼져 있습니다."
+    await interaction.response.send_message(
+        f"{채널.mention} 채널에 맵 종료 스코어 알림을 보냅니다. (시작 전·결과 알림은 기존 채널 그대로){note}",
+        ephemeral=True,
+    )
+
+
+@bot.tree.command(name="owcs맵알림해제", description="맵 알림 채널 설정을 지우고 OWCS 알림 채널로 되돌립니다")
+async def clear_map_channel(interaction: discord.Interaction):
+    removed = await db.delete_map_channel(interaction.guild_id)
+    await interaction.response.send_message(
+        "맵 알림 채널 설정을 지웠습니다. 이제 맵 알림도 `/owcs캘린더알림설정` 채널로 갑니다."
+        if removed else "따로 설정된 맵 알림 채널이 없습니다. (맵 알림은 `/owcs캘린더알림설정` 채널로 갑니다)",
+        ephemeral=True,
     )
 
 
