@@ -13,6 +13,7 @@ Liquipedia 대신 구글 캘린더 API를 사용한다.
 """
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -25,7 +26,13 @@ KST = timezone(timedelta(hours=9))
 TOKEN_URL  = "https://oauth2.googleapis.com/token"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/{cal}/events"
 
-CACHE_TTL = 300  # 5분. 구글 쪽 구독 갱신 자체가 몇 시간 단위라 더 자주 볼 필요는 없음
+CACHE_TTL = 300
+
+# 캘린더에 없는 특별 일정 (신규 영웅 공개, 발표 등). 봇 재시작 없이 파일만 고치면 반영된다.
+EVENTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "special_events.json")
+
+# 경기·일정 시작 전 알림 시점(분)
+REMIND_MINUTES = (30, 15)  # 5분. 구글 쪽 구독 갱신 자체가 몇 시간 단위라 더 자주 볼 필요는 없음
 
 _TITLE_RE = re.compile(r"^\W*(?P<t1>.+?)\s+vs\s+(?P<t2>.+?)(?:\s*\((?P<s1>\d+)\s*-\s*(?P<s2>\d+)\))?\s*$")
 _MATCH_RE = re.compile(r"/match/(\d+)")
@@ -91,7 +98,72 @@ def _parse_event(ev: dict) -> dict | None:
     }
 
 
+def _read_extra() -> dict:
+    """special_events.json 읽기. 형식:
+    {
+      "calendar_time_offset_minutes": -60,   # (선택) 캘린더 경기 시각 보정 (분)
+      "events": [{"id": "...", "title": "...", "start": "2026-12-06T17:30:00+09:00",
+                  "end": "...(선택, 기본 30분)", "label": "...(선택)", "emoji": "📢(선택)"}]
+    }
+    (예전 형식인 events 목록만 있는 배열도 허용)"""
+    try:
+        with open(EVENTS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"GCAL: special_events.json 읽기 실패: {e}")
+        return {}
+    return {"events": data} if isinstance(data, list) else data
+
+
+def load_events(extra: dict | None = None) -> list:
+    """특별 일정 → 경기와 같은 모양의 dict 목록 (kind="event")."""
+    extra = _read_extra() if extra is None else extra
+    events = []
+    for ev in extra.get("events", []):
+        try:
+            start = datetime.fromisoformat(ev["start"]).astimezone(KST)
+            end = datetime.fromisoformat(ev["end"]).astimezone(KST) if ev.get("end") else start + timedelta(minutes=30)
+            events.append({
+                "kind":     "event",
+                "id":       f"ev_{ev['id']}",
+                "dt":       start,
+                "end":      end,
+                "title":    ev["title"],
+                "emoji":    ev.get("emoji", "📢"),
+                "team1":    ev["title"],
+                "team2":    "",
+                "score1":   None,
+                "score2":   None,
+                "finished": False,
+                "label":    ev.get("label", "OWCS"),
+                "url":      ev.get("url", ""),
+            })
+        except Exception as e:
+            print(f"GCAL: 특별 일정 항목 무시 ({ev}): {e}")
+    return events
+
+
+def is_event(m: dict) -> bool:
+    return m.get("kind") == "event"
+
+
 async def fetch_matches(force: bool = False) -> list:
+    """캘린더 경기 + 특별 일정(special_events.json), 시간순."""
+    matches = await _fetch_calendar(force)
+    extra = _read_extra()
+    # 캘린더 시각이 실제 방송과 어긋날 때 보정 (예: OWTICS 피드가 1시간 늦게 들어온 경우 -60)
+    try:
+        offset = timedelta(minutes=int(extra.get("calendar_time_offset_minutes", 0)))
+    except (TypeError, ValueError):
+        offset = timedelta(0)
+    if offset:
+        matches = [{**m, "dt": m["dt"] + offset, "end": m["end"] + offset} for m in matches]
+    return sorted(matches + load_events(extra), key=lambda x: x["dt"])
+
+
+async def _fetch_calendar(force: bool = False) -> list:
     """지난 3일 ~ 앞으로 30일 경기. 실패하면 이전 캐시를 그대로 돌려준다."""
     if not force and time.time() - _cache["updated_at"] < CACHE_TTL:
         return _cache["matches"]
@@ -127,12 +199,22 @@ async def fetch_matches(force: bool = False) -> list:
 
 # ── 알림 대상 선별 ────────────────────────────────────────
 
-def get_prematch_targets(matches: list, minutes: int = 30) -> list:
-    """시작 minutes분 전 ~ 시작 직후 5분 사이, 아직 결과가 없는 경기."""
+def get_reminders(matches: list, leads=REMIND_MINUTES) -> list:
+    """(경기, 알림 시점(분), 이번에 함께 '보낸 것'으로 처리할 시점들) 목록.
+    시작까지 남은 시간이 lead분 이하가 되면 해당 알림. 봇이 늦게 켜져 여러 시점이 한꺼번에
+    지났으면 가장 가까운 시점 하나만 보내고 나머지는 보낸 것으로 처리한다(중복 방지)."""
     now = datetime.now(KST)
-    return [m for m in matches
-            if not m["finished"]
-            and now - timedelta(minutes=5) <= m["dt"] <= now + timedelta(minutes=minutes)]
+    out = []
+    for m in matches:
+        if m["finished"]:
+            continue
+        left = (m["dt"] - now).total_seconds() / 60
+        if left < -5:                      # 시작 5분 지나면 알림 안 함
+            continue
+        due = sorted(l for l in leads if left <= l)
+        if due:
+            out.append((m, due[0], due))
+    return out
 
 
 def get_result_targets(matches: list, hours: int = 12) -> list:
@@ -151,6 +233,8 @@ def get_upcoming(matches: list, days: int = 7, limit: int | None = None) -> list
 
 
 def matchup(m: dict) -> str:
+    if is_event(m):
+        return f"{m['emoji']} **{m['title']}**"
     if m["finished"]:
         t1 = f"**{m['team1']}**" if m["score1"] > m["score2"] else m["team1"]
         t2 = f"**{m['team2']}**" if m["score2"] > m["score1"] else m["team2"]
@@ -162,7 +246,8 @@ def schedule_lines(matches: list) -> str:
     """'12/06(토) 15:00  TBD vs TBD' 형식의 줄 목록."""
     wd = "월화수목금토일"
     return "\n".join(
-        f"`{m['dt']:%m/%d}({wd[m['dt'].weekday()]}) {m['dt']:%H:%M}` {m['team1']} vs {m['team2']}"
+        f"`{m['dt']:%m/%d}({wd[m['dt'].weekday()]}) {m['dt']:%H:%M}` "
+        + (f"{m['emoji']} {m['title']}" if is_event(m) else f"{m['team1']} vs {m['team2']}")
         for m in matches
     )
 
@@ -172,7 +257,7 @@ def schedule_lines(matches: list) -> str:
 def status(m: dict, now: datetime | None = None) -> str:
     """done(결과 있음) / live(진행 중) / pending(끝날 시간 지났는데 결과 미반영) / upcoming(예정)."""
     now = now or datetime.now(KST)
-    if m["finished"]:
+    if m["finished"] or (is_event(m) and now >= m["end"]):
         return "done"
     if m["dt"] <= now < m["end"]:
         return "live"

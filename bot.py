@@ -256,7 +256,7 @@ async def _broadcast(channels, tag: str, image: bytes | None = None, **kwargs) -
     return sent
 
 
-@tasks.loop(minutes=5)
+@tasks.loop(minutes=1)   # 15분 전 알림 시각을 맞추려고 1분 주기 (캘린더 API는 5분 캐시)
 async def check_gcal():
     try:
         channels = await db.get_all_gcal_channels()
@@ -264,18 +264,28 @@ async def check_gcal():
             return
         matches = await gcal_owcs.fetch_matches()
 
-        # 경기 30분 전 알림
-        for m in gcal_owcs.get_prematch_targets(matches):
-            key = f"gcal_pre_{m['id']}"
-            if await db.is_owcs_notified(key):
+        # 경기·특별 일정 시작 전 알림 (30분 전, 15분 전)
+        for m, lead, due in gcal_owcs.get_reminders(matches):
+            keys = [f"gcal_pre{l}_{m['id']}" for l in due]
+            if lead == 30 and await db.is_owcs_notified(f"gcal_pre_{m['id']}"):
+                continue                     # 이전 버전(30분 전 알림만 있던 때)에 이미 보낸 것
+            if await db.is_owcs_notified(keys[0]):
                 continue
-            embed = discord.Embed(title="🎮 OWCS 경기 30분 전 알림!", color=discord.Color.orange())
-            embed.add_field(name="대회", value=m["label"], inline=False)
-            embed.add_field(name="시작 시간", value=f"<t:{int(m['dt'].timestamp())}:t> (<t:{int(m['dt'].timestamp())}:R>)", inline=True)
-            embed.add_field(name="경기", value=gcal_owcs.matchup(m), inline=False)
+            ts = int(m["dt"].timestamp())
+            if gcal_owcs.is_event(m):
+                embed = discord.Embed(title=f"{m['emoji']} {m['title']} {lead}분 전!", color=discord.Color.purple())
+                embed.add_field(name="대회", value=m["label"], inline=False)
+                embed.add_field(name="시작 시간", value=f"<t:{ts}:t> (<t:{ts}:R>)", inline=True)
+            else:
+                embed = discord.Embed(title=f"🎮 OWCS 경기 {lead}분 전 알림!",
+                                      color=discord.Color.red() if lead <= 15 else discord.Color.orange())
+                embed.add_field(name="대회", value=m["label"], inline=False)
+                embed.add_field(name="시작 시간", value=f"<t:{ts}:t> (<t:{ts}:R>)", inline=True)
+                embed.add_field(name="경기", value=gcal_owcs.matchup(m), inline=False)
             embed.add_field(name="📺 공식 방송", value=f"[SOOP 바로가기]({owcs_module.SOOP_URL})", inline=False)
-            if await _broadcast(channels, "GCAL 경기전", embed=embed):
-                await db.mark_owcs_notified(key)
+            if await _broadcast(channels, f"GCAL {lead}분전", embed=embed):
+                for k in keys:
+                    await db.mark_owcs_notified(k)
 
         # 경기 결과 알림 — 이번에 새로 들어온 결과를 한 메시지로 묶음
         # (구글 캘린더 갱신이 몇 시간 늦어 결과가 한꺼번에 들어오는 경우가 많음)
@@ -315,7 +325,7 @@ async def before_check_gcal():
 async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
     await db.set_gcal_channel(interaction.guild_id, 채널.id)
     await interaction.response.send_message(
-        f"{채널.mention} 채널에 OWCS 경기 30분 전 알림과 경기 결과를 보냅니다.", ephemeral=True
+        f"{채널.mention} 채널에 OWCS 경기·특별 일정 30분 전·15분 전 알림과 경기 결과를 보냅니다.", ephemeral=True
     )
 
 

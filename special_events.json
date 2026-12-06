@@ -1,0 +1,22 @@
+{
+  "_설명": "캘린더에 없는 특별 일정과 캘린더 시각 보정. 봇 재시작 없이 이 파일만 고쳐도 1분 안에 반영됨. 시각은 KST(+09:00)로 적기",
+  "calendar_time_offset_minutes": -60,
+  "events": [
+    {
+      "id": "wf2026-hudson-showmatch",
+      "title": "Hudson 쇼매치",
+      "emoji": "🎉",
+      "start": "2026-12-06T13:30:00+09:00",
+      "end": "2026-12-06T14:00:00+09:00",
+      "label": "2026 OWCS WORLD FINALS · World Finals"
+    },
+    {
+      "id": "wf2026-esports-segment",
+      "title": "E스포츠 발표",
+      "emoji": "📢",
+      "start": "2026-12-06T17:30:00+09:00",
+      "end": "2026-12-06T18:00:00+09:00",
+      "label": "2026 OWCS WORLD FINALS · World Finals"
+    }
+  ]
+}

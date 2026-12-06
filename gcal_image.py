@@ -37,6 +37,8 @@ DIM      = (165, 170, 186)
 RED      = (222, 38, 50)
 GOLD     = (232, 118, 0)     # 이긴 쪽 점수 (흰 배경에서 잘 보이는 주황)
 AMBER    = (204, 120, 16)
+EVENT_BG = (246, 242, 255)
+PURPLE   = (110, 72, 200)
 
 WEEKDAY = "월화수목금토일"
 
@@ -141,7 +143,8 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
     f_vs     = _font(FONT_BOLD, 20)
     f_foot   = _font(FONT_REGULAR, 13)
 
-    logos = await _logos({m["team1"] for m in matches} | {m["team2"] for m in matches})
+    games = [m for m in matches if not gcal_owcs.is_event(m)]
+    logos = await _logos({m["team1"] for m in games} | {m["team2"] for m in games})
     states = {id(m): gcal_owcs.status(m, now) for m in matches}
 
     with Pilmoji(img) as pm:
@@ -178,10 +181,18 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
             for i, m in enumerate(ms):
                 st = states[id(m)]
                 cy = y + ROW_H // 2
-                bg = LIVE_BG if st == "live" else (ROW_A if i % 2 == 0 else ROW_B)
+                event = gcal_owcs.is_event(m)
+                if st == "live":
+                    bg = LIVE_BG
+                elif event:
+                    bg = EVENT_BG
+                else:
+                    bg = ROW_A if i % 2 == 0 else ROW_B
                 draw.rectangle([0, y, W, y + ROW_H], fill=bg)
                 if st == "live":
                     draw.rectangle([0, y, 6, y + ROW_H], fill=RED)
+                elif event:
+                    draw.rectangle([0, y, 6, y + ROW_H], fill=PURPLE)
                 draw.line([(0, y + ROW_H - 1), (W, y + ROW_H - 1)], fill=LINE)
 
                 # ── 상태 칸 ──
@@ -198,6 +209,19 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
                 else:
                     draw.text((PAD, cy - 24), hhmm, font=f_time, fill=TEXT)
                     draw.text((PAD, cy + 6), _relative(m["dt"], now), font=f_meta, fill=GRAY)
+
+                # ── 특별 일정: 가운데에 제목 ──
+                if event:
+                    text = f"{m['emoji']} {m['title']}"
+                    col = DIM if st == "done" else PURPLE
+                    try:
+                        tw = pm.getsize(text, font=f_win)[0]
+                        pm.text((int(CX - tw / 2), cy - 15), text, font=f_win, fill=col)
+                    except Exception:
+                        tw = draw.textlength(m["title"], font=f_win)
+                        draw.text((CX - tw / 2, cy - 15), m["title"], font=f_win, fill=col)
+                    y += ROW_H
+                    continue
 
                 # ── 대진 ──
                 t1, t2 = m["team1"], m["team2"]
