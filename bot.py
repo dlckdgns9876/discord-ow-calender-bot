@@ -34,6 +34,8 @@ load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
 # 예전 OWCS Korea 30분 전 알림(/owcs알림설정, v3 API). 새 알림(/owcs캘린더알림설정)과 겹치므로 기본 끔
 LEGACY_OWCS_ALERTS = os.getenv("LEGACY_OWCS_ALERTS", "0") == "1"
+# 맵이 끝날 때마다 세트 스코어 알림 (0 이면 끔)
+MAP_ALERTS = os.getenv("MAP_ALERTS", "1") != "0"
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -288,6 +290,27 @@ async def check_gcal():
             if await _broadcast(channels, f"GCAL {lead}분전", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 for k in keys:
                     await db.mark_owcs_notified(k)
+
+        # 맵 종료 알림 — 진행 중 경기의 끝난 맵 수가 늘면 (마지막 맵은 결과 알림으로)
+        if MAP_ALERTS:
+            for m in gcal_owcs.get_map_updates(matches):
+                n = len(m["maps"])
+                key = f"map_{m['id']}_{n}"
+                if await db.is_owcs_notified(key):
+                    continue
+                last = m["maps"][-1]
+                winner = m["team1"] if last["winner"] == 1 else m["team2"]
+                png = await _card_png(alert_image.draw_map_update(m))
+                embed = discord.Embed(
+                    title=f"🗺️ MAP {n} 종료 · {m['team1']} {m.get('live_score1', 0)} : {m.get('live_score2', 0)} {m['team2']}",
+                    description=f"{last['map'] or f'MAP {n}'} — **{winner}** 승리",
+                    color=discord.Color.blue(),
+                )
+                if png:
+                    embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+                if await _broadcast(channels, "맵 종료", image=png, filename=ALERT_IMG_NAME, embed=embed):
+                    for k in range(1, n + 1):          # 한꺼번에 여러 맵이 들어와도 한 번만
+                        await db.mark_owcs_notified(f"map_{m['id']}_{k}")
 
         # 경기 결과 알림 — 이번에 새로 들어온 결과를 한 메시지로 묶음
         new_results = [m for m in gcal_owcs.get_result_targets(matches)

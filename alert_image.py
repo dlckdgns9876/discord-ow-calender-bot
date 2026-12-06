@@ -208,3 +208,86 @@ async def draw_results(results: list, upcoming: list | None = None, now: datetim
 
     _footer(draw, H, _source(results))
     return _png(img)
+
+
+# ── 맵 종료 알림 ──────────────────────────────────────────
+
+MAP_BLUE = (24, 120, 210)
+
+
+def _fmt_map_score(v: str) -> str:
+    """'141.97' → '141.97m' (푸시 맵 거리), 그 외 그대로."""
+    return f"{v}m" if v and "." in v else (v or "-")
+
+
+async def draw_map_update(m: dict, now: datetime | None = None) -> io.BytesIO:
+    """'MAP N 종료' 카드 — 현재 세트 스코어 + 맵별 결과."""
+    now = now or datetime.now(KST)
+    maps = m.get("maps") or []
+    s1, s2 = m.get("live_score1", 0), m.get("live_score2", 0)
+    ROW = 46
+    H = 360 + len(maps) * ROW + 60
+    img = Image.new("RGB", (W, H), BG)
+    draw = ImageDraw.Draw(img)
+
+    draw.rectangle([0, 0, W, 86], fill=MAP_BLUE)
+    draw.text((PAD, 20), f"MAP {len(maps)} 종료", font=_font(FONT_BOLD, 36), fill=(255, 255, 255))
+    bo = _bo_text(m)
+    right = bo or f"{now:%H:%M}"
+    f_r = _font(FONT_BOLD, 24)
+    draw.text((W - PAD - draw.textlength(right, font=f_r), 30), right, font=f_r, fill=(255, 255, 255))
+    f_sub = _font(FONT_REGULAR, 18)
+    draw.text((PAD, 104), _truncate(draw, _short_label(m.get("label")), f_sub, W - 2 * PAD), font=f_sub, fill=GRAY)
+
+    logos = await _logos({m["team1"], m["team2"]}, size=96)
+    f_name = _font(FONT_BOLD, 26)
+    lead = 1 if s1 > s2 else 2 if s2 > s1 else 0
+    for i, (team, cx) in enumerate(((m["team1"], W * 0.2), (m["team2"], W * 0.8)), start=1):
+        if team in logos:
+            _paste_logo(img, logos[team], cx, 198)
+        _center(draw, _truncate(draw, team, f_name, 300), f_name, cx, 256, TEXT)
+    f_score = _font(FONT_BOLD, 72)
+    colon = draw.textlength(":", font=f_score)
+    _center(draw, ":", f_score, W / 2, 152, DIM)
+    a, b = str(s1), str(s2)
+    draw.text((W / 2 - colon / 2 - 22 - draw.textlength(a, font=f_score), 152), a, font=f_score,
+              fill=GOLD if lead == 1 else TEXT if lead == 0 else DIM)
+    draw.text((W / 2 + colon / 2 + 22, 152), b, font=f_score, fill=GOLD if lead == 2 else TEXT if lead == 0 else DIM)
+    # 매치 포인트
+    bo_n = m.get("bestof")
+    if bo_n:
+        need = bo_n // 2 + 1
+        mp = [t for t, s in ((m["team1"], s1), (m["team2"], s2)) if s == need - 1]
+        if mp:
+            note = "매치 포인트: " + " · ".join(mp)
+            _center(draw, note, _font(FONT_BOLD, 18), W / 2, 252, RED)
+        else:
+            _center(draw, f"{need}선승", _font(FONT_REGULAR, 16), W / 2, 254, GRAY)
+
+    # 맵별 결과
+    y = 300
+    draw.rectangle([0, y, W, y + 44], fill=DAY_BAR)
+    draw.text((PAD, y + 11), "맵 결과", font=_font(FONT_BOLD, 18), fill=TEXT)
+    y += 52
+    f_map, f_ms, f_w = _font(FONT_REGULAR, 18), _font(FONT_BOLD, 18), _font(FONT_BOLD, 18)
+    for n, mp in enumerate(maps, start=1):
+        cy = y + ROW // 2
+        latest = n == len(maps)
+        if latest:
+            draw.rounded_rectangle([PAD - 10, y + 3, W - PAD + 10, y + ROW - 3], radius=8, fill=(236, 245, 255))
+        draw.text((PAD, cy - 11), f"MAP {n}", font=_font(FONT_BOLD, 16), fill=MAP_BLUE if latest else GRAY)
+        draw.text((PAD + 90, cy - 12), _truncate(draw, mp["map"] or "-", f_map, 300), font=f_map, fill=TEXT)
+        sc = f"{_fmt_map_score(mp['score1'])} : {_fmt_map_score(mp['score2'])}"
+        _center(draw, sc, f_ms, W / 2 + 60, cy - 12, TEXT)
+        winner = m["team1"] if mp["winner"] == 1 else m["team2"]
+        wname = _truncate(draw, winner, f_w, 220)
+        wx = W - PAD - draw.textlength(wname, font=f_w)
+        draw.text((wx, cy - 12), wname, font=f_w, fill=GOLD)
+        small = logos.get(winner)
+        if small:
+            sm = small.resize((28, 28))
+            img.paste(sm, (int(wx - 36), int(cy - 14)), sm)
+        draw.line([(PAD, y + ROW), (W - PAD, y + ROW)], fill=LINE)
+        y += ROW
+    _footer(draw, H, _source([m]))
+    return _png(img)

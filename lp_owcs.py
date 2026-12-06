@@ -174,12 +174,18 @@ def _page_meta(title: str, text: str) -> dict:
 def _match_record(p: dict, key: str, bestof: int) -> dict:
     t1, t2 = _opponent(p.get("opponent1", "")), _opponent(p.get("opponent2", ""))
     s1 = s2 = 0
-    for k, v in p.items():
-        if re.fullmatch(r"map\d+", k):
-            w = re.search(r"\|\s*winner\s*=\s*([12])\b", v)
-            if w:
-                s1 += w.group(1) == "1"
-                s2 += w.group(1) == "2"
+    maps = []
+    for k in sorted((k for k in p if re.fullmatch(r"map\d+", k)), key=lambda k: int(k[3:])):
+        v = p[k]
+        w = re.search(r"\|\s*winner\s*=\s*([12])\b", v)
+        if w:
+            s1 += w.group(1) == "1"
+            s2 += w.group(1) == "2"
+            def field(name):
+                f = re.search(r"\|\s*" + name + r"\s*=\s*([^|}\n]*)", v)
+                return f.group(1).strip() if f else ""
+            maps.append({"map": field("map"), "winner": int(w.group(1)),
+                         "score1": field("score1"), "score2": field("score2")})
     o1, o2 = _opp_score(p.get("opponent1", "")), _opp_score(p.get("opponent2", ""))
     if o1 is not None and o2 is not None and (o1 or o2):
         s1, s2 = o1, o2
@@ -187,7 +193,7 @@ def _match_record(p: dict, key: str, bestof: int) -> dict:
                 or p.get("finished", "").lower() in ("true", "1", "yes")
                 or bool(p.get("walkover"))) and s1 != s2
     return {"key": key, "team1": t1, "team2": t2, "s1": s1, "s2": s2, "bestof": bestof,
-            "finished": finished, "dt": _parse_date(p.get("date", ""))}
+            "finished": finished, "dt": _parse_date(p.get("date", "")), "maps": maps}
 
 
 def parse_page(title: str, text: str) -> dict:
@@ -266,6 +272,7 @@ def _to_match(r: dict, meta: dict) -> dict | None:
         "label":    label,
         "url":      PAGE_URL.format(quote(r["page"].replace(" ", "_"), safe="/")),
         "bestof":   r["bestof"],
+        "maps":     r.get("maps", []),        # 끝난 맵 [{map, winner(1|2), score1, score2}]
         "source":   "liquipedia",
     }
     if not r["finished"] and (r["s1"] or r["s2"]):

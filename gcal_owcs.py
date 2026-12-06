@@ -358,6 +358,14 @@ def get_reminders(matches: list, leads=REMIND_MINUTES) -> list:
     return out
 
 
+def get_map_updates(matches: list) -> list:
+    """진행 중이고 끝난 맵이 하나 이상 있는 경기 (맵 종료 알림 대상). 경기가 끝나면 결과 알림으로 넘어간다."""
+    now = datetime.now(KST)
+    return [m for m in matches
+            if not is_event(m) and not m["finished"] and m.get("maps")
+            and now - MAX_BLOCK <= m["dt"] <= now + timedelta(minutes=30)]
+
+
 def get_result_targets(matches: list, hours: int = 12) -> list:
     """결과(점수)가 붙은 경기 중 최근 hours시간 안에 끝난 것.
     구글 캘린더 구독 갱신이 2~4시간 늦으므로 넉넉히 잡는다.
