@@ -165,3 +165,25 @@ def schedule_lines(matches: list) -> str:
         f"`{m['dt']:%m/%d}({wd[m['dt'].weekday()]}) {m['dt']:%H:%M}` {m['team1']} vs {m['team2']}"
         for m in matches
     )
+
+
+# ── 종합 이미지용 ─────────────────────────────────────────
+
+def status(m: dict, now: datetime | None = None) -> str:
+    """done(결과 있음) / live(진행 중) / pending(끝날 시간 지났는데 결과 미반영) / upcoming(예정)."""
+    now = now or datetime.now(KST)
+    if m["finished"]:
+        return "done"
+    if m["dt"] <= now < m["end"]:
+        return "live"
+    if now >= m["end"]:
+        return "pending"
+    return "upcoming"
+
+
+def get_overview(matches: list, days: int = 7, limit: int = 20) -> list:
+    """오늘(KST) 0시부터 days일 뒤까지 — 오늘 끝난 경기 결과·진행 중·예정을 모두 포함."""
+    now = datetime.now(KST)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    picked = [m for m in matches if start <= m["dt"] <= now + timedelta(days=days)]
+    return picked[:limit]

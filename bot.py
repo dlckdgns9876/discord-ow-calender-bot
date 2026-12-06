@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import re
 import sys
@@ -23,6 +24,7 @@ import owwc as owwc_module
 import owcs_international_exhibition as owcs_int_module
 import owcs_image
 import gcal_owcs
+import gcal_image
 
 load_dotenv()
 
@@ -223,13 +225,28 @@ async def before_check_owcs():
 
 # ── 구글 캘린더(OWTICS 구독) 기반 OWCS 알림 ────────────────
 
-async def _broadcast(channels, tag: str, **kwargs) -> bool:
+GCAL_IMG_NAME = "owcs_overview.png"
+
+
+async def _overview_png(matches: list) -> bytes | None:
+    """종합 이미지 PNG. 실패해도 알림은 나가도록 None."""
+    try:
+        return (await gcal_image.draw_overview(matches)).getvalue()
+    except Exception as e:
+        print(f"GCAL 이미지 생성 실패: {e}")
+        return None
+
+
+async def _broadcast(channels, tag: str, image: bytes | None = None, **kwargs) -> bool:
+    """image 를 주면 채널마다 새 파일로 첨부 (discord.File 은 한 번만 보낼 수 있음)."""
     sent = False
     for guild_id, channel_id in channels:
         ch = bot.get_channel(channel_id)
         try:
             if ch is None:
                 ch = await bot.fetch_channel(channel_id)
+            if image:
+                kwargs["file"] = discord.File(io.BytesIO(image), filename=GCAL_IMG_NAME)
             await ch.send(**kwargs)
             sent = True
         except discord.Forbidden:
@@ -260,22 +277,30 @@ async def check_gcal():
             if await _broadcast(channels, "GCAL 경기전", embed=embed):
                 await db.mark_owcs_notified(key)
 
-        # 경기 결과 + 다음 일정 알림
-        for m in gcal_owcs.get_result_targets(matches):
-            key = f"gcal_res_{m['id']}"
-            if await db.is_owcs_notified(key):
-                continue
+        # 경기 결과 알림 — 이번에 새로 들어온 결과를 한 메시지로 묶음
+        # (구글 캘린더 갱신이 몇 시간 늦어 결과가 한꺼번에 들어오는 경우가 많음)
+        new_results = [m for m in gcal_owcs.get_result_targets(matches)
+                       if not await db.is_owcs_notified(f"gcal_res_{m['id']}")]
+        if new_results:
             embed = discord.Embed(title="🏁 OWCS 경기 결과", color=discord.Color.green())
-            embed.add_field(name="대회", value=m["label"], inline=False)
-            embed.add_field(name="결과", value=gcal_owcs.matchup(m), inline=False)
+            embed.add_field(name="대회", value=new_results[0]["label"], inline=False)
+            for m in new_results[:10]:
+                link = f" · [경기 정보]({m['url']})" if m["url"] else ""
+                embed.add_field(name=f"{m['dt']:%m/%d %H:%M}",
+                                value=gcal_owcs.matchup(m) + link, inline=False)
             upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
             if upcoming:
                 embed.add_field(name="📅 다음 경기", value=gcal_owcs.schedule_lines(upcoming), inline=False)
-            if m["url"]:
-                embed.add_field(name="상세", value=f"[경기 정보]({m['url']})", inline=False)
             embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과는 수 시간 늦게 반영될 수 있음")
-            if await _broadcast(channels, "GCAL 결과", embed=embed):
-                await db.mark_owcs_notified(key)
+
+            # 결과가 나온 날짜들의 경기 전체(결과·진행 중·예정)를 이미지로
+            result_days = {m["dt"].date() for m in new_results}
+            png = await _overview_png([x for x in matches if x["dt"].date() in result_days])
+            if png:
+                embed.set_image(url=f"attachment://{GCAL_IMG_NAME}")
+            if await _broadcast(channels, "GCAL 결과", image=png, embed=embed):
+                for m in new_results:
+                    await db.mark_owcs_notified(f"gcal_res_{m['id']}")
     except Exception as e:
         print(f"GCAL 알림 오류: {e}")
 
@@ -294,17 +319,29 @@ async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.Tex
     )
 
 
-@bot.tree.command(name="owcs캘린더일정", description="구글 캘린더 기준 다가오는 OWCS 경기 일정을 보여줍니다")
+@bot.tree.command(name="owcs캘린더일정", description="오늘 경기 결과·진행 중(LIVE)·예정 경기를 이미지로 보여줍니다 (구글 캘린더 기준)")
 @discord.app_commands.describe(일수="며칠 뒤까지 볼지 (기본 7일)")
 async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     await interaction.response.defer()
     if not gcal_owcs.is_configured():
         await interaction.followup.send("구글 캘린더 연동이 설정되지 않았습니다 (.env 의 GCAL_* 값).", ephemeral=True)
         return
-    upcoming = gcal_owcs.get_upcoming(await gcal_owcs.fetch_matches(), days=일수)
-    if not upcoming:
-        await interaction.followup.send(f"향후 {일수}일 내 예정된 경기가 없습니다.")
+    matches = await gcal_owcs.fetch_matches()
+    overview = gcal_owcs.get_overview(matches, days=일수)
+    if not overview:
+        await interaction.followup.send(f"오늘부터 {일수}일 내 경기가 없습니다.")
         return
+    png = await _overview_png(overview)
+    if png:
+        live = sum(1 for m in overview if gcal_owcs.status(m) == "live")
+        head = "🔴 **경기 진행 중!**  " if live else ""
+        await interaction.followup.send(
+            content=f"{head}📅 **OWCS 경기 결과 · 일정** (오늘 ~ {일수}일 후)",
+            file=discord.File(io.BytesIO(png), filename=GCAL_IMG_NAME),
+        )
+        return
+    # 이미지 생성 실패 시 텍스트로
+    upcoming = gcal_owcs.get_upcoming(matches, days=일수)
     embed = discord.Embed(title=f"📅 OWCS 일정 (향후 {일수}일)", color=discord.Color.blurple(),
                           description=gcal_owcs.schedule_lines(upcoming[:25]))
     embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독)")
