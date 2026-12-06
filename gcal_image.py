@@ -64,15 +64,15 @@ def _cutout(img: Image.Image) -> Image.Image:
     return img
 
 
-def _fit(img: Image.Image) -> Image.Image:
+def _fit(img: Image.Image, size: int = LOGO) -> Image.Image:
     img = _cutout(img)
-    img.thumbnail((LOGO, LOGO), Image.LANCZOS)
-    canvas = Image.new("RGBA", (LOGO, LOGO), (0, 0, 0, 0))
-    canvas.paste(img, ((LOGO - img.width) // 2, (LOGO - img.height) // 2), img)
+    img.thumbnail((size, size), Image.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.paste(img, ((size - img.width) // 2, (size - img.height) // 2), img)
     return canvas
 
 
-async def _logos(teams: set) -> dict:
+async def _logos(teams: set, size: int = LOGO) -> dict:
     """로컬 logos/ 우선, 없으면 위키(대기열이 밀려 있으면 이번엔 건너뜀)."""
     try:
         with open(os.path.join(_BASE, "logos", "mapping.json"), encoding="utf-8") as f:
@@ -88,11 +88,11 @@ async def _logos(teams: set) -> dict:
         path = os.path.join(_BASE, "logos", fname) if fname else None
         try:
             if path and os.path.exists(path):
-                out[team] = _fit(Image.open(path))
+                out[team] = _fit(Image.open(path), size)
                 continue
             logo = await _download_logo(await _fetch_team_logo_url(team) or "")
             if logo:
-                out[team] = _fit(logo)
+                out[team] = _fit(logo, size)
         except Exception:
             pass
     return out

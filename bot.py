@@ -27,6 +27,7 @@ import gcal_owcs
 import gcal_image
 import bracket_image
 import lp_owcs
+import alert_image
 
 load_dotenv()
 
@@ -73,33 +74,14 @@ async def check_owcs():
                 continue
 
             info = owcs_module.format_info(match)
-            embed = discord.Embed(
-                title="🎮 OWCS 경기 30분 전 알림!",
-                color=discord.Color.orange(),
-            )
-            embed.add_field(name="대회",    value=info["label"],   inline=False)
-            embed.add_field(name="시작 시간", value=info["time"],   inline=True)
-            embed.add_field(name="경기",    value=info["matchup"], inline=False)
-            embed.add_field(name="📺 공식 방송", value=f"[SOOP 바로가기]({owcs_module.SOOP_URL})", inline=False)
-
-            sent = False
-            channels = await db.get_all_owcs_channels()
-            for guild_id, channel_id in channels:
-                ch = bot.get_channel(channel_id)
-                if ch is None:
-                    try:
-                        ch = await bot.fetch_channel(channel_id)
-                    except Exception as e:
-                        print(f"OWCS 알림: 채널 {channel_id} 조회 실패: {e}")
-                        continue
-                try:
-                    await ch.send(embed=embed)
-                    sent = True
-                except discord.Forbidden:
-                    print(f"OWCS 알림: 채널 {channel_id} 권한 없음 (Missing Permissions)")
-                except Exception as e:
-                    print(f"OWCS 알림: 채널 {channel_id} 전송 실패: {e}")
-            if sent:
+            card = {"dt": match["dt"], "team1": match.get("team1", "TBD"), "team2": match.get("team2", "TBD"),
+                    "label": info["label"], "source": "liquipedia"}
+            png = await _card_png(alert_image.draw_reminder(card, 30))
+            embed = discord.Embed(title="🎮 OWCS 경기 30분 전 알림!", color=discord.Color.orange(),
+                                  description=f"{info['matchup']}\n{info['time']} · [📺 SOOP]({owcs_module.SOOP_URL})")
+            if png:
+                embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+            if await _broadcast(await db.get_all_owcs_channels(), "OWCS 알림", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 await db.mark_owcs_notified(mid)
 
         # ── OWWC 1시간 전 알림 ──────────────────────────────
@@ -109,32 +91,16 @@ async def check_owcs():
             if await db.is_owcs_notified(mid):
                 continue
 
-            embed = discord.Embed(
-                title="🌍 OWWC 2026 경기 30분 전 알림!",
-                color=discord.Color.blue(),
-            )
-            embed.add_field(name="시작 시간", value=match["dt"].strftime("%Y-%m-%d %H:%M KST"), inline=True)
-            embed.add_field(name="경기", value=f"**{match['team1']}** vs **{match['team2']}**", inline=False)
-            if match.get("venue"):
-                embed.add_field(name="스테이지", value=match["venue"], inline=True)
-
-            sent = False
-            for guild_id, channel_id in await db.get_all_owwc_channels():
-                ch = bot.get_channel(channel_id)
-                if ch is None:
-                    try:
-                        ch = await bot.fetch_channel(channel_id)
-                    except Exception as e:
-                        print(f"OWWC 알림: 채널 {channel_id} 조회 실패: {e}")
-                        continue
-                try:
-                    await ch.send(embed=embed)
-                    sent = True
-                except discord.Forbidden:
-                    print(f"OWWC 알림: 채널 {channel_id} 권한 없음 (Missing Permissions)")
-                except Exception as e:
-                    print(f"OWWC 알림: 채널 {channel_id} 전송 실패: {e}")
-            if sent:
+            card = {"dt": match["dt"], "team1": match["team1"], "team2": match["team2"],
+                    "label": "OWWC 2026" + (f" · {match['venue']}" if match.get("venue") else ""),
+                    "source": "liquipedia"}
+            png = await _card_png(alert_image.draw_reminder(card, 30))
+            embed = discord.Embed(title="🌍 OWWC 2026 경기 30분 전 알림!", color=discord.Color.blue(),
+                                  description=f"**{match['team1']}** vs **{match['team2']}**\n"
+                                              f"<t:{int(match['dt'].timestamp())}:t> (<t:{int(match['dt'].timestamp())}:R>)")
+            if png:
+                embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+            if await _broadcast(await db.get_all_owwc_channels(), "OWWC 알림", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 await db.mark_owcs_notified(mid)
 
         # ── MSC 30분 전 알림 ────────────────────────────────
@@ -146,32 +112,16 @@ async def check_owcs():
             if await db.is_owcs_notified(mid):
                 continue
 
-            embed = discord.Embed(
-                title="🌐 OWCS MSC 2026 경기 30분 전 알림!",
-                color=discord.Color.gold(),
-            )
-            embed.add_field(name="시작 시간", value=match["dt"].strftime("%Y-%m-%d %H:%M KST"), inline=True)
-            embed.add_field(name="경기", value=f"**{match['team1']}** vs **{match['team2']}**", inline=False)
-            if match.get("venue"):
-                embed.add_field(name="스테이지", value=match["venue"], inline=True)
-
-            sent = False
-            for guild_id, channel_id in await db.get_all_owcs_int_channels():
-                ch = bot.get_channel(channel_id)
-                if ch is None:
-                    try:
-                        ch = await bot.fetch_channel(channel_id)
-                    except Exception as e:
-                        print(f"MSC 알림: 채널 {channel_id} 조회 실패: {e}")
-                        continue
-                try:
-                    await ch.send(embed=embed)
-                    sent = True
-                except discord.Forbidden:
-                    print(f"MSC 알림: 채널 {channel_id} 권한 없음 (Missing Permissions)")
-                except Exception as e:
-                    print(f"MSC 알림: 채널 {channel_id} 전송 실패: {e}")
-            if sent:
+            card = {"dt": match["dt"], "team1": match["team1"], "team2": match["team2"],
+                    "label": "OWCS MSC 2026" + (f" · {match['venue']}" if match.get("venue") else ""),
+                    "source": "liquipedia"}
+            png = await _card_png(alert_image.draw_reminder(card, 30))
+            embed = discord.Embed(title="🌐 OWCS MSC 2026 경기 30분 전 알림!", color=discord.Color.gold(),
+                                  description=f"**{match['team1']}** vs **{match['team2']}**\n"
+                                              f"<t:{int(match['dt'].timestamp())}:t> (<t:{int(match['dt'].timestamp())}:R>)")
+            if png:
+                embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+            if await _broadcast(await db.get_all_owcs_int_channels(), "MSC 알림", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 await db.mark_owcs_notified(mid)
 
         # ── 주차 종료 알림 ───────────────────────────────────
@@ -230,6 +180,7 @@ async def before_check_owcs():
 # ── 구글 캘린더(OWTICS 구독) 기반 OWCS 알림 ────────────────
 
 GCAL_IMG_NAME = "owcs_overview.png"
+ALERT_IMG_NAME = "owcs_alert.png"
 
 
 async def _overview_png(matches: list) -> bytes | None:
@@ -268,7 +219,32 @@ async def _seed_liquipedia(matches: list):
     print(f"Liquipedia: 첫 실행 — 이미 지난 경기 {n}개는 다시 알리지 않음")
 
 
-async def _broadcast(channels, tag: str, image: bytes | None = None, **kwargs) -> bool:
+async def _card_png(coro) -> bytes | None:
+    """알림 카드 PNG. 실패해도 알림은 글자로라도 나가도록 None."""
+    try:
+        return (await coro).getvalue()
+    except Exception as e:
+        print(f"알림 이미지 생성 실패: {e}")
+        return None
+
+
+def _reminder_embed(m: dict, lead: int, png: bytes | None, color) -> discord.Embed:
+    """이미지 카드 + 알림 미리보기용 한 줄."""
+    ts = int(m["dt"].timestamp())
+    head = f"{m.get('emoji', '📢')} {m['title']}" if gcal_owcs.is_event(m) else gcal_owcs.matchup(m)
+    embed = discord.Embed(
+        title=f"⏰ {lead}분 뒤 시작",
+        description=f"{head}\n<t:{ts}:t> (<t:{ts}:R>) · [📺 SOOP]({owcs_module.SOOP_URL})",
+        color=color,
+    )
+    if png:
+        embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+    else:
+        embed.add_field(name="대회", value=m.get("label", "OWCS"), inline=False)
+    return embed
+
+
+async def _broadcast(channels, tag: str, image: bytes | None = None, filename: str = GCAL_IMG_NAME, **kwargs) -> bool:
     """image 를 주면 채널마다 새 파일로 첨부 (discord.File 은 한 번만 보낼 수 있음)."""
     sent = False
     for guild_id, channel_id in channels:
@@ -277,7 +253,7 @@ async def _broadcast(channels, tag: str, image: bytes | None = None, **kwargs) -
             if ch is None:
                 ch = await bot.fetch_channel(channel_id)
             if image:
-                kwargs["file"] = discord.File(io.BytesIO(image), filename=GCAL_IMG_NAME)
+                kwargs["file"] = discord.File(io.BytesIO(image), filename=filename)
             await ch.send(**kwargs)
             sent = True
         except discord.Forbidden:
@@ -303,19 +279,11 @@ async def check_gcal():
                 continue                     # 이전 버전(30분 전 알림만 있던 때)에 이미 보낸 것
             if await db.is_owcs_notified(keys[0]):
                 continue
-            ts = int(m["dt"].timestamp())
-            if gcal_owcs.is_event(m):
-                embed = discord.Embed(title=f"{m['emoji']} {m['title']} {lead}분 전!", color=discord.Color.purple())
-                embed.add_field(name="대회", value=m["label"], inline=False)
-                embed.add_field(name="시작 시간", value=f"<t:{ts}:t> (<t:{ts}:R>)", inline=True)
-            else:
-                embed = discord.Embed(title=f"🎮 OWCS 경기 {lead}분 전 알림!",
-                                      color=discord.Color.red() if lead <= 15 else discord.Color.orange())
-                embed.add_field(name="대회", value=m["label"], inline=False)
-                embed.add_field(name="시작 시간", value=f"<t:{ts}:t> (<t:{ts}:R>)", inline=True)
-                embed.add_field(name="경기", value=gcal_owcs.matchup(m), inline=False)
-            embed.add_field(name="📺 공식 방송", value=f"[SOOP 바로가기]({owcs_module.SOOP_URL})", inline=False)
-            if await _broadcast(channels, f"GCAL {lead}분전", embed=embed):
+            png = await _card_png(alert_image.draw_reminder(m, lead))
+            color = (discord.Color.purple() if gcal_owcs.is_event(m)
+                     else discord.Color.red() if lead <= 15 else discord.Color.orange())
+            embed = _reminder_embed(m, lead, png, color)
+            if await _broadcast(channels, f"GCAL {lead}분전", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 for k in keys:
                     await db.mark_owcs_notified(k)
 
@@ -323,23 +291,19 @@ async def check_gcal():
         new_results = [m for m in gcal_owcs.get_result_targets(matches)
                        if not await db.is_owcs_notified(f"gcal_res_{m['id']}")]
         if new_results:
-            embed = discord.Embed(title="🏁 OWCS 경기 결과", color=discord.Color.green())
-            embed.add_field(name="대회", value=new_results[0]["label"], inline=False)
-            for m in new_results[:10]:
-                link = f" · [경기 정보]({m['url']})" if m["url"] else ""
-                embed.add_field(name=f"{m['dt']:%m/%d %H:%M}",
-                                value=gcal_owcs.matchup(m) + link, inline=False)
             upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
-            if upcoming:
+            png = await _card_png(alert_image.draw_results(new_results[:6], upcoming))
+            lines = []
+            for m in new_results[:10]:
+                link = f" · [경기 정보]({m['url']})" if m.get("url") else ""
+                lines.append(gcal_owcs.matchup(m) + link)
+            embed = discord.Embed(title="🏁 OWCS 경기 결과", description="\n".join(lines), color=discord.Color.green())
+            if png:
+                embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+            elif upcoming:
                 embed.add_field(name="📅 다음 경기", value=gcal_owcs.schedule_lines(upcoming), inline=False)
             embed.set_footer(text=_footer(matches))
-
-            # 결과가 나온 날짜들의 경기 전체(결과·진행 중·예정)를 이미지로
-            result_days = {m["dt"].date() for m in new_results}
-            png = await _overview_png([x for x in matches if x["dt"].date() in result_days])
-            if png:
-                embed.set_image(url=f"attachment://{GCAL_IMG_NAME}")
-            if await _broadcast(channels, "GCAL 결과", image=png, embed=embed):
+            if await _broadcast(channels, "GCAL 결과", image=png, filename=ALERT_IMG_NAME, embed=embed):
                 for m in new_results:
                     await db.mark_owcs_notified(f"gcal_res_{m['id']}")
     except Exception as e:
@@ -747,33 +711,34 @@ async def set_owwc_channel(interaction: discord.Interaction, 채널: discord.Tex
     )
 
 
-@bot.tree.command(name="owcs알림테스트", description="[관리자] 다음 OWCS 경기 알림을 지금 이 채널로 즉시 테스트 발송합니다")
+@bot.tree.command(name="owcs알림테스트", description="[관리자] 다음 경기 시작 전 알림·최근 결과 알림을 이 채널에 미리보기로 보냅니다")
 async def test_owcs_notify(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    from datetime import timezone, timedelta
-    KST = timezone(timedelta(hours=9))
-    now = datetime.now(KST)
-
-    all_matches = owcs_module._cache["matches"] + owcs_module._wiki_cache["matches"]
-    upcoming = [m for m in all_matches if now <= m["dt"] <= now + timedelta(hours=3)]
-    if not upcoming:
-        upcoming = [m for m in all_matches if now <= m["dt"] <= now + timedelta(hours=24)]
-    upcoming.sort(key=lambda x: x["dt"])
-
-    if not upcoming:
-        await interaction.followup.send("테스트할 경기가 없습니다.", ephemeral=True)
-        return
-
-    match = upcoming[0]
-    info = owcs_module.format_info(match)
-    embed = discord.Embed(title="🎮 OWCS 경기 30분 전 알림! (테스트)", color=discord.Color.orange())
-    embed.add_field(name="대회",      value=info["label"],   inline=False)
-    embed.add_field(name="시작 시간", value=info["time"],    inline=True)
-    embed.add_field(name="경기",      value=info["matchup"], inline=False)
-    embed.add_field(name="📺 공식 방송", value=f"[SOOP 바로가기]({owcs_module.SOOP_URL})", inline=False)
-
-    await interaction.channel.send(embed=embed)
-    await interaction.followup.send(f"테스트 알림 발송 완료 ({match['team1']} vs {match['team2']})", ephemeral=True)
+    now = datetime.now(gcal_owcs.KST)
+    matches = await gcal_owcs.fetch_matches()
+    nxt = [m for m in matches if not m["finished"] and m["dt"] >= now]
+    done = [m for m in matches if not gcal_owcs.is_event(m) and m["finished"] and m["end"] >= now - timedelta(days=3)]
+    sent = []
+    if nxt:
+        m = nxt[0]
+        png = await _card_png(alert_image.draw_reminder(m, 15))
+        embed = _reminder_embed(m, 15, png, discord.Color.red())
+        embed.title = f"{embed.title} (테스트)"
+        await _broadcast([(interaction.guild_id, interaction.channel_id)], "알림 테스트",
+                         image=png, filename=ALERT_IMG_NAME, embed=embed)
+        sent.append("시작 전 알림")
+    if done:
+        res = sorted(done, key=lambda x: x["dt"])[-2:]
+        png = await _card_png(alert_image.draw_results(res, gcal_owcs.get_upcoming(matches, days=7, limit=5)))
+        embed = discord.Embed(title="🏁 OWCS 경기 결과 (테스트)", color=discord.Color.green(),
+                              description="\n".join(gcal_owcs.matchup(m) for m in res))
+        if png:
+            embed.set_image(url=f"attachment://{ALERT_IMG_NAME}")
+        await _broadcast([(interaction.guild_id, interaction.channel_id)], "알림 테스트",
+                         image=png, filename=ALERT_IMG_NAME, embed=embed)
+        sent.append("결과 알림")
+    await interaction.followup.send(("테스트 발송: " + ", ".join(sent)) if sent else "테스트할 경기가 없습니다.",
+                                    ephemeral=True)
 
 
 @bot.tree.command(name="owcs국제전일정", description="다가오는 OWCS MSC 2026 경기 일정을 보여줍니다")
