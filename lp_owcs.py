@@ -475,6 +475,20 @@ def _ft(bestof: int) -> str:
     return f"{bestof // 2 + 1}선승"
 
 
+REGION_WORDS = {"asia", "korea", "na", "northamerica", "emea", "china", "japan", "pacific", "japanpacific"}
+
+
+def region_of(page: str) -> str:
+    """대회 페이지 → 'international'(국제전) / 'korea'(한국·아시아) / 'other'(그 외 지역).
+    예) .../2026/World Finals → international, .../2026/Asia/Stage 2/Korea → korea"""
+    segs = [norm(x) for x in page.split("/")[2:]]
+    if not any(x in REGION_WORDS for x in segs):
+        return "international"
+    if "korea" in segs or ("asia" in segs and not {"japan", "pacific", "japanpacific"} & set(segs)):
+        return "korea"
+    return "other"
+
+
 def bracket_models(matches: list) -> list:
     """진행 중 대진표들 → 그리기용 구조. 경기는 matches(시각 보정까지 끝난 목록)에서 id로 찾는다."""
     by_id = {m["id"]: m for m in matches}
@@ -547,13 +561,15 @@ def bracket_models(matches: list) -> list:
         models.append({
             "title": name + (f" · {b['section']}" if b["section"] and norm(b["section"]) not in GENERIC_HEADINGS else ""),
             "period": period, "format": fmt, "sections": sections, "grand_final": grand,
-            "feeders": feeders, "numbers": numbers, "ids": ids,
+            "feeders": feeders, "numbers": numbers, "ids": ids, "region": region_of(b["page"]),
         })
     return models
 
 
-def pick_bracket(models: list, matches: list) -> dict | None:
-    """지금과 가장 가까운 경기가 있는 대진표."""
+def pick_bracket(models: list, matches: list, region: str | None = None) -> dict | None:
+    """지금과 가장 가까운 경기가 있는 대진표. region 을 주면 그 구분(international/korea)만."""
+    if region:
+        models = [md for md in models if md.get("region") == region]
     if not models:
         return None
     now = datetime.now(KST)

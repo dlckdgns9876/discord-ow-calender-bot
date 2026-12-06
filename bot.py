@@ -352,13 +352,12 @@ async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="owcs국제전대진표", description="진행 중인 국제전의 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다")
-async def show_bracket(interaction: discord.Interaction):
+async def _send_bracket(interaction: discord.Interaction, region: str, what: str):
     await interaction.response.defer()
     matches = await gcal_owcs.fetch_matches()
-    bracket = lp_owcs.pick_bracket(lp_owcs.bracket_models(matches), matches)
+    bracket = lp_owcs.pick_bracket(lp_owcs.bracket_models(matches), matches, region=region)
     if not bracket:
-        await interaction.followup.send("지금 진행 중인 대진표(플레이오프·토너먼트)가 없습니다.", ephemeral=True)
+        await interaction.followup.send(f"지금 진행 중인 {what} 대진표(플레이오프·토너먼트)가 없습니다.", ephemeral=True)
         return
     try:
         buf = await bracket_image.draw_bracket(bracket, matches)
@@ -367,9 +366,19 @@ async def show_bracket(interaction: discord.Interaction):
         await interaction.followup.send(f"대진표를 그리지 못했습니다: {e}", ephemeral=True)
         return
     await interaction.followup.send(
-        content=f"🏆 **{bracket.get('title', '대진표')}** 대진표",
+        content=f"🏆 **{bracket.get('title', '대진표').replace('Overwatch Champions Series', 'OWCS')}** 대진표",
         file=discord.File(buf, filename="owcs_bracket.png"),
     )
+
+
+@bot.tree.command(name="owcs국제전대진표", description="진행 중인 국제전(월드 파이널·MSC 등)의 포맷과 대진표를 이미지로 보여줍니다")
+async def show_bracket(interaction: discord.Interaction):
+    await _send_bracket(interaction, "international", "국제전")
+
+
+@bot.tree.command(name="owcs대진표", description="진행 중인 OWCS Korea(아시아 포함) 플레이오프 대진표를 이미지로 보여줍니다")
+async def show_kr_bracket(interaction: discord.Interaction):
+    await _send_bracket(interaction, "korea", "OWCS Korea")
 
 
 @bot.tree.command(name="ping", description="봇 응답 확인")
