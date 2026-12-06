@@ -26,10 +26,13 @@ import owcs_image
 import gcal_owcs
 import gcal_image
 import bracket_image
+import lp_owcs
 
 load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
+# 예전 OWCS Korea 30분 전 알림(/owcs알림설정, v3 API). 새 알림(/owcs캘린더알림설정)과 겹치므로 기본 끔
+LEGACY_OWCS_ALERTS = os.getenv("LEGACY_OWCS_ALERTS", "0") == "1"
 
 intents = discord.Intents.default()
 bot = commands.Bot(command_prefix="!", intents=intents)
@@ -46,10 +49,8 @@ async def on_ready():
         print(f"Failed to sync commands: {e}")
     if not check_owcs.is_running():
         check_owcs.start()
-    if gcal_owcs.is_configured() and not check_gcal.is_running():
+    if not check_gcal.is_running():
         check_gcal.start()
-    elif not gcal_owcs.is_configured():
-        print("GCAL: .env 에 GCAL_* 값이 없어 구글 캘린더 알림을 끕니다")
 
 
 @tasks.loop(minutes=10)
@@ -61,9 +62,11 @@ async def check_owcs():
 
         # ── 경기 30분 전 알림 ───────────────────────────────
         # v3 API에 없는 위키 경기(LCQ/Seeding/Playoffs)도 포함 — 캐시 주기(1시간)마다 위키도 갱신
-        wiki = await owcs_module.fetch_page_schedule()
-        all_schedules = list({owcs_module.match_id(m): m for m in schedules + wiki}.values())
-        targets = owcs_module.get_notify_targets(all_schedules)
+        targets = []
+        if LEGACY_OWCS_ALERTS:
+            wiki = await owcs_module.fetch_page_schedule()
+            all_schedules = list({owcs_module.match_id(m): m for m in schedules + wiki}.values())
+            targets = owcs_module.get_notify_targets(all_schedules)
         for match in targets:
             mid = owcs_module.match_id(match)
             if await db.is_owcs_notified(mid):
@@ -238,6 +241,33 @@ async def _overview_png(matches: list) -> bytes | None:
         return None
 
 
+def _footer(matches: list) -> str:
+    if gcal_owcs.source_name(matches) == "Liquipedia":
+        return "출처: Liquipedia (CC-BY-SA)"
+    return "출처: OWTICS.GG (구글 캘린더 구독)"
+
+
+async def _seed_liquipedia(matches: list):
+    """구글 캘린더 → Liquipedia 로 처음 바꿀 때 경기 id가 달라져 오늘 결과·알림이 다시 나가지 않도록,
+    그 시점에 이미 끝났거나 곧 시작하는 경기는 '보낸 것'으로 표시해 둔다 (한 번만)."""
+    if await db.is_owcs_notified("lp_seed_v1"):
+        return
+    lp = [m for m in matches if m.get("source") == "liquipedia"]
+    if not lp:
+        return
+    now = datetime.now(gcal_owcs.KST)
+    n = 0
+    for m in lp:
+        if m["finished"]:
+            await db.mark_owcs_notified(f"gcal_res_{m['id']}")
+            n += 1
+        if m["dt"] <= now + timedelta(minutes=31):
+            for lead in gcal_owcs.REMIND_MINUTES:
+                await db.mark_owcs_notified(f"gcal_pre{lead}_{m['id']}")
+    await db.mark_owcs_notified("lp_seed_v1")
+    print(f"Liquipedia: 첫 실행 — 이미 지난 경기 {n}개는 다시 알리지 않음")
+
+
 async def _broadcast(channels, tag: str, image: bytes | None = None, **kwargs) -> bool:
     """image 를 주면 채널마다 새 파일로 첨부 (discord.File 은 한 번만 보낼 수 있음)."""
     sent = False
@@ -264,6 +294,7 @@ async def check_gcal():
         if not channels:
             return
         matches = await gcal_owcs.fetch_matches()
+        await _seed_liquipedia(matches)
 
         # 경기·특별 일정 시작 전 알림 (30분 전, 15분 전)
         for m, lead, due in gcal_owcs.get_reminders(matches):
@@ -289,7 +320,6 @@ async def check_gcal():
                     await db.mark_owcs_notified(k)
 
         # 경기 결과 알림 — 이번에 새로 들어온 결과를 한 메시지로 묶음
-        # (구글 캘린더 갱신이 몇 시간 늦어 결과가 한꺼번에 들어오는 경우가 많음)
         new_results = [m for m in gcal_owcs.get_result_targets(matches)
                        if not await db.is_owcs_notified(f"gcal_res_{m['id']}")]
         if new_results:
@@ -302,7 +332,7 @@ async def check_gcal():
             upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
             if upcoming:
                 embed.add_field(name="📅 다음 경기", value=gcal_owcs.schedule_lines(upcoming), inline=False)
-            embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)")
+            embed.set_footer(text=_footer(matches))
 
             # 결과가 나온 날짜들의 경기 전체(결과·진행 중·예정)를 이미지로
             result_days = {m["dt"].date() for m in new_results}
@@ -321,7 +351,7 @@ async def before_check_gcal():
     await bot.wait_until_ready()
 
 
-@bot.tree.command(name="owcs캘린더알림설정", description="구글 캘린더 기반 OWCS 경기 전 알림·결과 알림을 받을 채널을 설정합니다")
+@bot.tree.command(name="owcs캘린더알림설정", description="OWCS 경기 30분·15분 전 알림과 경기 결과를 받을 채널을 설정합니다 (Liquipedia 자동)")
 @discord.app_commands.describe(채널="알림을 받을 채널")
 async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.TextChannel):
     await db.set_gcal_channel(interaction.guild_id, 채널.id)
@@ -330,13 +360,10 @@ async def set_gcal_channel(interaction: discord.Interaction, 채널: discord.Tex
     )
 
 
-@bot.tree.command(name="owcs캘린더일정", description="오늘 경기 결과·진행 중(LIVE)·예정 경기를 이미지로 보여줍니다 (구글 캘린더 기준)")
+@bot.tree.command(name="owcs캘린더일정", description="오늘 경기 결과·진행 중(LIVE)·예정 경기를 이미지로 보여줍니다")
 @discord.app_commands.describe(일수="며칠 뒤까지 볼지 (기본 7일)")
 async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     await interaction.response.defer()
-    if not gcal_owcs.is_configured():
-        await interaction.followup.send("구글 캘린더 연동이 설정되지 않았습니다 (.env 의 GCAL_* 값).", ephemeral=True)
-        return
     matches = await gcal_owcs.fetch_matches()
     overview = gcal_owcs.get_overview(matches, days=일수)
     if not overview:
@@ -355,22 +382,20 @@ async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     upcoming = gcal_owcs.get_upcoming(matches, days=일수)
     embed = discord.Embed(title=f"📅 OWCS 일정 (향후 {일수}일)", color=discord.Color.blurple(),
                           description=gcal_owcs.schedule_lines(upcoming[:25]))
-    embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)")
+    embed.set_footer(text=_footer(matches))
     await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="owcs대진표", description="대회 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다 (구글 캘린더 기준)")
+@bot.tree.command(name="owcs대진표", description="진행 중인 대회의 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다")
 async def show_bracket(interaction: discord.Interaction):
     await interaction.response.defer()
-    if not gcal_owcs.is_configured():
-        await interaction.followup.send("구글 캘린더 연동이 설정되지 않았습니다 (.env 의 GCAL_* 값).", ephemeral=True)
-        return
-    bracket = bracket_image.load_bracket()
+    matches = await gcal_owcs.fetch_matches()
+    bracket = lp_owcs.pick_bracket(lp_owcs.bracket_models(matches), matches)
     if not bracket:
-        await interaction.followup.send("대진표 정보(brackets.json)가 없습니다.", ephemeral=True)
+        await interaction.followup.send("지금 진행 중인 대진표(플레이오프·토너먼트)가 없습니다.", ephemeral=True)
         return
     try:
-        buf = await bracket_image.draw_bracket(bracket, await gcal_owcs.fetch_matches())
+        buf = await bracket_image.draw_bracket(bracket, matches)
     except Exception as e:
         print(f"대진표 이미지 생성 실패: {e}")
         await interaction.followup.send(f"대진표를 그리지 못했습니다: {e}", ephemeral=True)

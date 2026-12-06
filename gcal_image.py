@@ -1,4 +1,4 @@
-"""구글 캘린더(OWTICS) 경기 종합 이미지 — 결과 · 진행 중(🔴 LIVE) · 예정을 한 장으로."""
+"""OWCS 경기 종합 이미지 — 결과 · 진행 중(🔴 LIVE) · 예정을 한 장으로."""
 
 import io
 import json
@@ -79,11 +79,12 @@ async def _logos(teams: set) -> dict:
             mapping = json.load(f)
     except Exception:
         mapping = {}
+    lower = {k.casefold(): v for k, v in mapping.items()}
     out = {}
     for team in teams:
         if not team or team.upper() == "TBD":
             continue
-        fname = mapping.get(team)
+        fname = mapping.get(team) or lower.get(team.casefold())   # ZETA Division == ZETA DIVISION
         path = os.path.join(_BASE, "logos", fname) if fname else None
         try:
             if path and os.path.exists(path):
@@ -151,7 +152,9 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
         # ── 헤더 ────────────────────────────────────────
         draw.rectangle([0, 0, W, HEADER_H], fill=HEADER)
         draw.line([(0, HEADER_H - 1), (W, HEADER_H - 1)], fill=LINE, width=2)
-        label = matches[0]["label"] if matches else "OWCS"
+        real = [m for m in matches if m.get("kind") != "event"]
+        label = (real or matches)[0]["label"] if matches else "OWCS"
+        label = label.replace("Overwatch Champions Series", "OWCS")
         title, _, stage = label.partition(" · ")
         draw.text((PAD, 22), title, font=f_title, fill=TEXT)
         draw.text((PAD, 66), f"{stage or 'OWCS'}  |  경기 결과 · 일정", font=f_sub, fill=GRAY)
@@ -269,7 +272,8 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
                 y += ROW_H
 
         # ── 푸터 ────────────────────────────────────────
-        foot = "출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)"
+        foot = ("출처: Liquipedia (CC-BY-SA)" if any(m.get("source") == "liquipedia" for m in matches)
+                else "출처: OWTICS.GG (구글 캘린더 구독)")
         draw.text((PAD, y + 15), foot, font=f_foot, fill=DIM)
 
     buf = io.BytesIO()

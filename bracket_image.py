@@ -1,8 +1,6 @@
-"""대진표(포맷) 이미지 — brackets.json 의 구조 + 구글 캘린더(OWTICS) 경기 결과."""
+"""대진표(포맷) 이미지 — Liquipedia 대진표 구조(lp_owcs.bracket_models) + 경기 결과."""
 
 import io
-import json
-import os
 from datetime import datetime
 
 from PIL import Image, ImageDraw
@@ -12,7 +10,6 @@ import gcal_image
 from owcs_image import FONT_BOLD, FONT_REGULAR, _font
 
 KST = gcal_owcs.KST
-BRACKETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "brackets.json")
 
 PAD      = 32
 HEAD_H   = 120
@@ -38,81 +35,75 @@ GREEN_BG = (236, 249, 241)
 ORANGE   = (232, 118, 0)
 
 
-def load_bracket(key: str | None = None) -> dict | None:
-    try:
-        with open(BRACKETS_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as e:
-        print(f"대진표: brackets.json 읽기 실패: {e}")
-        return None
-    key = key or data.get("default")
-    return data.get("tournaments", {}).get(key)
-
-
 def _resolve(bracket: dict, matches: list) -> dict:
-    """경기 번호 → {m(캘린더 경기 or None), teams[2], placeholder[2], winner idx}."""
+    """경기 id → {m, teams[2], holders[2], winner idx}."""
     by_id = {m["id"]: m for m in matches if not gcal_owcs.is_event(m)}
-    out: dict[int, dict] = {}
-
-    def winner_loser(no: int):
-        r = out.get(no)
-        if not r or r["winner"] is None:
-            return None, None
-        w = r["winner"]
-        return r["teams"][w], r["teams"][1 - w]
-
-    for no in sorted(int(k) for k in bracket["matches"]):
-        info = bracket["matches"][str(no)]
-        m = by_id.get(str(info["id"]))
-        slots = info.get("slots", ["", ""])
-        teams, holders = [None, None], ["TBD", "TBD"]
-        for i in range(2):
-            name = (m["team1"], m["team2"])[i] if m else "TBD"
-            src = slots[i] if i < len(slots) else ""
-            if name and name.upper() != "TBD":
-                teams[i] = name
-                continue
-            if src[:1] in ("W", "L") and src[1:].isdigit():
-                w, l = winner_loser(int(src[1:]))
-                teams[i] = w if src[0] == "W" else l
-                holders[i] = f"M{src[1:]} {'승자' if src[0] == 'W' else '패자'}"
+    out = {}
+    for mid in bracket["ids"]:
+        m = by_id.get(mid)
+        teams = [None, None]
+        if m:
+            for i, name in enumerate((m["team1"], m["team2"])):
+                if name and name.upper() != "TBD":
+                    teams[i] = name
         winner = None
         if m and m["finished"] and m["score1"] != m["score2"]:
             winner = 0 if m["score1"] > m["score2"] else 1
-        out[no] = {"m": m, "teams": teams, "holders": holders, "winner": winner}
+        out[mid] = {"m": m, "teams": teams, "holders": ["TBD", "TBD"], "winner": winner}
     return out
 
 
 def _layout(bracket: dict) -> tuple[dict, int, int]:
-    """경기 번호 → (x, y_center). 첫 라운드는 고르게, 이후 라운드는 같은 구역 승자 출처들의 가운데."""
-    pos: dict[int, tuple[int, int]] = {}
+    """경기 id → (x, y_center). 첫 라운드는 고르게, 이후는 이어지는 앞 경기들의 가운데."""
+    pos: dict[str, tuple[int, int]] = {}
+    feeders = bracket.get("feeders", {})
     y = HEAD_H
     max_cols = max(len(s["rounds"]) for s in bracket["sections"])
     for sec in bracket["sections"]:
         top = y + SEC_H + ROUND_H
-        sec_nos = {n for r in sec["rounds"] for n in r["matches"]}
-        first = sec["rounds"][0]["matches"]
+        rows = max(len(r["matches"]) for r in sec["rounds"])
         for col, rnd in enumerate(sec["rounds"]):
             x = PAD + col * (BOX_W + COL_GAP)
-            for k, no in enumerate(rnd["matches"]):
-                feeders = [int(s[1:]) for s in bracket["matches"][str(no)].get("slots", [])
-                           if s[:1] == "W" and s[1:].isdigit() and int(s[1:]) in sec_nos and int(s[1:]) in pos]
-                if col == 0 or not feeders:
-                    yc = top + k * SLOT + BOX_H // 2
+            n = len(rnd["matches"])
+            for k, mid in enumerate(rnd["matches"]):
+                f = [pos[i][1] for i in feeders.get(mid, []) if i in pos]
+                if col and f:
+                    yc = sum(f) // len(f)
                 else:
-                    yc = sum(pos[f][1] for f in feeders) // len(feeders)
-                pos[no] = (x, yc)
-        y = top + len(first) * SLOT + 10
-    # 그랜드 파이널: 맨 오른쪽 열, 출처 경기들 사이 가운데
+                    span = rows * SLOT
+                    yc = top + int((k + 0.5) * span / n)
+                pos[mid] = (x, yc)
+        y = top + rows * SLOT + 10
     gf = bracket.get("grand_final")
-    gf_col = max_cols
+    gf_col = max_cols if gf else max_cols - 1
     if gf:
-        feeders = [int(s[1:]) for s in bracket["matches"][str(gf["match"])].get("slots", [])
-                   if s[:1] == "W" and int(s[1:]) in pos]
-        yc = sum(pos[f][1] for f in feeders) // max(len(feeders), 1) if feeders else HEAD_H + 200
+        f = [pos[i][1] for i in feeders.get(gf["match"], []) if i in pos]
+        yc = sum(f) // len(f) if f else HEAD_H + 200
         pos[gf["match"]] = (PAD + gf_col * (BOX_W + COL_GAP), yc)
     width = PAD * 2 + (gf_col + 1) * BOX_W + gf_col * COL_GAP
-    return pos, width, y + 40
+    return pos, max(width, 760), y + 40
+
+
+SHORT = {
+    "crazyraccoon": "CR", "zetadivision": "ZETA", "dallasfuel": "DAL", "teamliquid": "TL",
+    "teampeps": "PEPS", "spacestationgaming": "SSG", "allgamers": "AG", "varrel": "VL",
+    "twistedminds": "TM", "weibogaming": "WBG", "torontodefiant": "TOR", "geekayesports": "GK",
+    "teamfalcons": "FLC", "zanesports": "ZAN", "newmetaesports": "NEW",
+}
+
+
+def short_name(team: str) -> str:
+    """대진표 칸이 좁아 긴 이름은 약어로. 모르는 이름은 그대로(길면 잘라서)."""
+    import re as _re
+    return SHORT.get(_re.sub(r"[^0-9a-z ]", "", team.casefold()).replace(" ", ""), team)
+
+
+def _fit(draw, text: str, font, max_w: int) -> str:
+    if draw.textlength(text, font=font) <= max_w:
+        return text
+    while text and draw.textlength(text + "…", font=font) > max_w:
+        text = text[:-1]
+    return text + "…"
 
 
 def _connect(draw, src: tuple, dst: tuple):
@@ -126,9 +117,7 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
     now = now or datetime.now(KST)
     res = _resolve(bracket, matches)
     pos, width, height = _layout(bracket)
-    short = bracket.get("short_names", {})
-    seeds = bracket.get("seeds", {})
-    seed_rounds = {n for s in bracket["sections"] for r in s["rounds"] if r.get("show_seeds") for n in r["matches"]}
+    numbers = bracket.get("numbers", {})
 
     img = Image.new("RGB", (width, height), BG)
     draw = ImageDraw.Draw(img)
@@ -153,7 +142,7 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
         logos[t] = small
 
     # ── 헤더 ──
-    draw.text((PAD, 22), bracket.get("title", ""), font=f_title, fill=TEXT)
+    draw.text((PAD, 22), bracket.get("title", "").replace("Overwatch Champions Series", "OWCS"), font=f_title, fill=TEXT)
     draw.text((PAD, 66), "포맷", font=f_fmt, fill=TEXT)
     draw.text((PAD + 44, 66), bracket.get("format", ""), font=f_sub, fill=GRAY)
     if bracket.get("period"):
@@ -171,19 +160,18 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
             x = PAD + col * (BOX_W + COL_GAP)
             label = f"{rnd['name']}  ·  {rnd['bo']}" if rnd.get("bo") else rnd["name"]
             draw.text((x + (BOX_W - draw.textlength(label, font=f_round)) / 2, y + SEC_H), label, font=f_round, fill=GRAY)
-        y += SEC_H + ROUND_H + len(sec["rounds"][0]["matches"]) * SLOT + 10
+        y += SEC_H + ROUND_H + max(len(r["matches"]) for r in sec["rounds"]) * SLOT + 10
     gf = bracket.get("grand_final")
     if gf and gf["match"] in pos:
         gx, gy = pos[gf["match"]]
         label = f"{gf['name']}  ·  {gf['bo']}" if gf.get("bo") else gf["name"]
         draw.text((gx + (BOX_W - draw.textlength(label, font=f_round)) / 2, gy - BOX_H // 2 - 26), label, font=f_round, fill=ORANGE)
 
-    # ── 연결선 (승자 진출만) ──
-    for no, info in bracket["matches"].items():
-        no = int(no)
-        for s in info.get("slots", []):
-            if s[:1] == "W" and s[1:].isdigit() and int(s[1:]) in pos and no in pos:
-                _connect(draw, pos[int(s[1:])], pos[no])
+    # ── 연결선 (승자 진출) ──
+    for dst, srcs in bracket.get("feeders", {}).items():
+        for src in srcs:
+            if src in pos and dst in pos:
+                _connect(draw, pos[src], pos[dst])
 
     # ── 경기 상자 ──
     for no, (x, yc) in pos.items():
@@ -197,7 +185,7 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
         draw.rounded_rectangle([x, top, x + BOX_W, top + BOX_H], radius=6,
                                fill=GREEN_BG if live else BG, outline=RED if live else LINE, width=2 if live else 1)
         # 머리줄: Match N · 날짜 or LIVE
-        draw.text((x + 10, top + 4), f"Match {no}", font=f_hdr, fill=GRAY)
+        draw.text((x + 10, top + 4), f"Match {numbers.get(no, '')}", font=f_hdr, fill=GRAY)
         if live:
             lw = draw.textlength("LIVE", font=f_hdr)
             draw.ellipse([x + BOX_W - 10 - lw - 12, top + 9, x + BOX_W - 10 - lw - 4, top + 17], fill=RED)
@@ -217,12 +205,9 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
                 if team in logos:
                     lg = logos[team]
                     img.paste(lg, (x + 10 + (LOGO_SM - lg.width) // 2, cy - lg.height // 2), lg)
-                name = short.get(team, team)
                 font = f_lose if lose else f_team
+                name = _fit(draw, short_name(team), font, BOX_W - 38 - 34)
                 draw.text((x + 38, cy - 10), name, font=font, fill=DIM if lose else TEXT)
-                if no in seed_rounds and team in seeds:
-                    sx = x + 38 + draw.textlength(name, font=font) + 6
-                    draw.text((sx, cy - 8), f"(#{seeds[team]})", font=f_seed, fill=DIM)
             else:
                 draw.text((x + 38, cy - 9), r["holders"][i], font=f_seed, fill=DIM)
             if m and m["finished"]:
@@ -236,7 +221,7 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
             if i == 0:
                 draw.line([(x + 8, ry + ROW_H), (x + BOX_W - 8, ry + ROW_H)], fill=(238, 240, 245))
 
-    foot = "출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)"
+    foot = "출처: Liquipedia (CC-BY-SA)"
     draw.text((PAD, height - 28), foot, font=f_hdr, fill=DIM)
 
     buf = io.BytesIO()

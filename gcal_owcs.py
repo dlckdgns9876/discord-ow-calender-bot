@@ -1,7 +1,7 @@
-"""구글 캘린더(OWTICS 피드를 구독한 캘린더)에서 OWCS 경기 일정을 읽는 모듈.
+"""OWCS 경기 일정·결과 공급 + 알림 대상 선별.
 
-일정은 구글 캘린더 API, 결과는 Liquipedia 대진표(lp_results.py)가 있으면 그것을 먼저 쓴다.
-필요한 환경변수 (.env):
+경기는 Liquipedia 자동 탐색(lp_owcs.py)이 기본. Liquipedia를 못 쓸 때만 구글 캘린더를 쓴다.
+구글 캘린더는 선택 사항 (.env, 없으면 안 씀):
     GCAL_CLIENT_ID      OAuth 클라이언트 ID
     GCAL_CLIENT_SECRET  OAuth 클라이언트 보안 비밀번호
     GCAL_REFRESH_TOKEN  gcal_auth.py 로 한 번 발급받은 refresh token
@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
-import lp_results
+import lp_owcs
 
 KST = timezone(timedelta(hours=9))
 
@@ -190,18 +190,29 @@ def is_event(m: dict) -> bool:
     return m.get("kind") == "event"
 
 
+def source_name(matches: list) -> str:
+    return "Liquipedia" if any(m.get("source") == "liquipedia" for m in matches) else "OWTICS.GG (구글 캘린더)"
+
+
 async def fetch_matches(force: bool = False) -> list:
-    """캘린더 경기 + 특별 일정(special_events.json), 시간순."""
-    matches = await _fetch_calendar(force)
+    """경기 + 특별 일정(special_events.json), 시간순.
+    경기: Liquipedia 자동 탐색(lp_owcs) → 못 받으면(차단·꺼짐) 구글 캘린더(설정돼 있을 때)."""
+    matches = []
+    try:
+        matches = list(await lp_owcs.fetch_matches(force))
+    except Exception as e:
+        print(f"Liquipedia 일정 오류: {e}")
+    if not matches and is_configured():
+        matches = await _fetch_calendar(force)
     extra = _read_extra()
-    # 캘린더 시각이 실제 방송과 어긋날 때 보정 (예: OWTICS 피드가 1시간 늦게 들어온 경우 -60)
+    # 전체 시각 보정 (분)
     try:
         offset = timedelta(minutes=int(extra.get("calendar_time_offset_minutes", 0)))
     except (TypeError, ValueError):
         offset = timedelta(0)
     if offset:
         matches = [{**m, "dt": m["dt"] + offset, "end": m["end"] + offset} for m in matches]
-    # 경기별 시작 시각 지정 (경기 번호 = OWTICS match id). 경기 길이는 유지
+    # 경기별 시작 시각 지정 (키 = 경기 id). 경기 길이는 유지
     overrides = extra.get("match_time_overrides", {}) or {}
     if overrides:
         fixed = []
@@ -214,13 +225,6 @@ async def fetch_matches(force: bool = False) -> list:
                     print(f"GCAL: match_time_overrides[{m['id']}] 무시: {e}")
             fixed.append(m)
         matches = fixed
-    # Liquipedia 대진표에서 결과를 먼저 반영 (캘린더는 2~4시간 늦음). 실패하면 캘린더 값 그대로
-    try:
-        now = datetime.now(KST)
-        live = any(status(m, now) in ("live", "pending") for m in matches)
-        matches = lp_results.apply(matches, await lp_results.fetch(live=live))
-    except Exception as e:
-        print(f"Liquipedia 결과 반영 실패 (캘린더 값 사용): {e}")
     return sorted(matches + load_events(extra), key=lambda x: x["dt"])
 
 

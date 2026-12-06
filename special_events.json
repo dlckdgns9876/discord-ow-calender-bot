@@ -1,8 +1,10 @@
 {
-  "_설명": "캘린더에 없는 특별 일정과 경기 시각 보정. 봇 재시작 없이 이 파일만 고쳐도 1분 안에 반영됨. 시각은 KST(+09:00)로 적기",
+  "_설명": "경기 목록(Liquipedia)에 없는 특별 일정과 경기 시각 보정. 봇 재시작 없이 이 파일만 고쳐도 1분 안에 반영됨. 시각은 KST(+09:00)로 적기",
   "calendar_time_offset_minutes": 0,
-  "_match_time_overrides_설명": "경기별 시작 시각 지정 (키 = OWTICS 경기 번호). 2949 T1 vs CR 실제 시작 14:05, 2951 그랜드 파이널 방송 일정 18:00",
+  "_match_time_overrides_설명": "경기별 시작 시각 지정 (키 = 경기 id, Liquipedia는 lp_<대진표id>_<R?M?>). 실제 방송 시각이 Liquipedia와 다를 때만",
   "match_time_overrides": {
+    "lp_26WORLDFIN_R6M1": "2026-12-06T14:05:00+09:00",
+    "lp_26WORLDFIN_R7M1": "2026-12-06T18:00:00+09:00",
     "2949": "2026-12-06T14:05:00+09:00",
     "2951": "2026-12-06T18:00:00+09:00"
   },
@@ -13,7 +15,7 @@
       "emoji": "🎉",
       "start": "2026-12-06T13:30:00+09:00",
       "end": "2026-12-06T14:00:00+09:00",
-      "label": "2026 OWCS WORLD FINALS · World Finals"
+      "label": "Overwatch Champions Series 2026 World Finals"
     },
     {
       "id": "wf2026-esports-segment",
@@ -21,7 +23,7 @@
       "emoji": "📢",
       "start": "2026-12-06T17:30:00+09:00",
       "end": "2026-12-06T18:00:00+09:00",
-      "label": "2026 OWCS WORLD FINALS · World Finals"
+      "label": "Overwatch Champions Series 2026 World Finals"
     }
   ]
 }

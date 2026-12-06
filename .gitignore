@@ -9,3 +9,4 @@ venv/
 client_secret*.json
 logos/cache/
 logo_url_cache.json
+lp_owcs_cache.json
