@@ -33,6 +33,7 @@ ON_AIR    = (200, 30,  30)
 
 _logo_cache: dict[str, str | None] = {}   # team → URL (None = 없음, 미등록 = 미조회)
 _LOGO_URL_CACHE_FILE = os.path.join(_BASE, "logo_url_cache.json")
+LOGO_MAX_WAIT = 5.0   # 로고는 없어도 되므로 위키 대기열이 밀려 있으면 기다리지 않음
 _LOGO_IMG_CACHE_DIR  = os.path.join(_BASE, "logos", "cache")   # 다운로드한 로고 저장
 
 
@@ -72,8 +73,8 @@ async def _fetch_team_logo_url(team_name: str) -> str | None:
         return None
 
     # 1) 팀 페이지 위키텍스트에서 |imagedark= or |image= 파일명 파싱
-    wikitext = await liquipedia.wiki_parse(team_name, redirects=True)
-    if wikitext is None:        # 제한·오류 — 다음 기회에 재시도하도록 캐시 안 함
+    wikitext = await liquipedia.wiki_parse(team_name, redirects=True, max_wait=LOGO_MAX_WAIT)
+    if wikitext is None:        # 제한·오류·대기열 밀림 — 다음 기회에 재시도하도록 캐시 안 함
         return None
 
     filename = None
@@ -89,7 +90,7 @@ async def _fetch_team_logo_url(team_name: str) -> str | None:
         data = await liquipedia.wiki_query({
             "action": "query", "titles": f"File:{filename}",
             "prop": "imageinfo", "iiprop": "url",
-        })
+        }, max_wait=LOGO_MAX_WAIT)
         if data is None:
             return None
         for page in data.get("query", {}).get("pages", {}).values():

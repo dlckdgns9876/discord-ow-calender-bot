@@ -11,14 +11,14 @@ KST      = timezone(timedelta(hours=9))
 SOOP_URL = "https://www.sooplive.co.kr/station/owesports"
 
 
-TOURNAMENTS = [
+TOURNAMENTS = liquipedia.tournaments("OWCS_TOURNAMENTS", [
     "Overwatch Champions Series 2026 - Korea Stage 1 - Regular Season",
     "Overwatch Champions Series 2026 - Korea Stage 1 - Playoffs",
     "Overwatch Champions Series 2026 - Korea Stage 2 - Regular Season",
     "Overwatch Champions Series 2026 - Korea Stage 2 - Playoffs Seeding Decider Matches",
     "Overwatch Champions Series 2026 - Korea Stage 2 - Last Chance Qualifier",
     "Overwatch Champions Series 2026 - Korea Stage 2 - Regional Playoffs",
-]
+])
 
 WIKI_PAGE     = "Overwatch_Champions_Series/2026/Asia/Stage_2/Korea"
 WIKI_SECTIONS = {"Playoffs Seeding Decider Matches", "Last Chance Qualifier", "Regional Playoffs"}

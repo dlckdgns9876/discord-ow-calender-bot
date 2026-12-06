@@ -7,16 +7,20 @@
   v3 API (키 필요): 호출 사이 최소 65초 (기존 코드가 쓰던 간격 유지)
 
 .env:
-  LIQUIPEDIA_API_KEY   v3 API 키
-  LIQUIPEDIA_CONTACT   User-Agent에 넣을 연락처 (Liquipedia가 요구함, 예: 이메일)
+  LIQUIPEDIA_API_KEY     v3 API 키
+  LIQUIPEDIA_CONTACT     User-Agent에 넣을 연락처 (Liquipedia가 요구함, 예: 이메일)
+  OWCS_TOURNAMENTS       (선택) OWCS v3 대회 이름 목록, ; 로 구분 — 없으면 코드 기본값
+  OWCS_INT_TOURNAMENTS   (선택) 국제전 v3 대회 이름 목록, ; 로 구분 — 없으면 코드 기본값
 """
 
 import asyncio
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
+from dotenv import load_dotenv
 
 WIKI_API = "https://liquipedia.net/overwatch/api.php"
 V3_BASE  = "https://api.liquipedia.net/api/v3"
@@ -35,6 +39,17 @@ def user_agent() -> str:
     if contact:
         return f"DiscordOWCSBot/1.0 (personal Discord bot; contact: {contact})"
     return "DiscordOWCSBot/1.0 (personal Discord bot)"
+
+
+def tournaments(env_name: str, default: list[str]) -> list[str]:
+    """대회 이름 목록. .env 에 값이 있으면(; 또는 줄바꿈 구분) 그것을, 없으면 default."""
+    load_dotenv()   # 모듈 import 시점에 불리므로 bot.py 의 load_dotenv() 보다 먼저 읽어 둔다
+    raw = os.getenv(env_name, "")
+    names = [t.strip() for t in re.split(r"[;\n]", raw) if t.strip()]
+    if names:
+        print(f"Liquipedia: {env_name} 에서 대회 {len(names)}개 사용")
+        return names
+    return default
 
 
 class _Gate:
@@ -59,19 +74,30 @@ def _retry_after(resp: aiohttp.ClientResponse) -> int:
         return DEFAULT_COOLDOWN
 
 
+def _ready_at(gate: _Gate, min_gap: float, is_parse: bool) -> float:
+    ready_at = gate.last_any + min_gap
+    if is_parse:
+        ready_at = max(ready_at, gate.last_parse + PARSE_INTERVAL)
+    return ready_at
+
+
 async def _request(gate: _Gate, url: str, params: dict, headers: dict,
-                   min_gap: float, is_parse: bool = False) -> tuple[int, dict | None]:
+                   min_gap: float, is_parse: bool = False,
+                   max_wait: float | None = None) -> tuple[int, dict | None]:
     """(HTTP 상태, JSON) 반환. 쉬는 중이거나 실패하면 JSON은 None.
-    상태 0 = 네트워크 오류, 429 = 제한(또는 쉬는 중)."""
+    상태 0 = 네트워크 오류, 429 = 제한(또는 쉬는 중), -1 = max_wait 초과로 건너뜀.
+    max_wait: 줄이 밀려 이보다 오래 기다려야 하면 호출하지 않고 바로 돌아온다(로고처럼 없어도 되는 데이터용)."""
+    if max_wait is not None and (
+        gate.lock.locked() or _ready_at(gate, min_gap, is_parse) - time.monotonic() > max_wait
+    ):
+        return -1, None
     async with gate.lock:
         now = time.monotonic()
         if now < gate.blocked_until:
             print(f"Liquipedia {gate.name}: 429 대기 중 ({int(gate.blocked_until - now)}초 남음) — 호출 생략")
             return 429, None
 
-        ready_at = gate.last_any + min_gap
-        if is_parse:
-            ready_at = max(ready_at, gate.last_parse + PARSE_INTERVAL)
+        ready_at = _ready_at(gate, min_gap, is_parse)
         if ready_at > now:
             await asyncio.sleep(ready_at - now)
 
@@ -100,12 +126,13 @@ def _wiki_headers() -> dict:
     return {"User-Agent": user_agent(), "Accept-Encoding": "gzip"}
 
 
-async def wiki_parse(page: str, redirects: bool = False) -> str | None:
-    """위키 페이지 원문(wikitext). 실패·없는 페이지면 None."""
+async def wiki_parse(page: str, redirects: bool = False, max_wait: float | None = None) -> str | None:
+    """위키 페이지 원문(wikitext). 실패·없는 페이지·max_wait 초과면 None."""
     params = {"action": "parse", "page": page, "prop": "wikitext", "format": "json"}
     if redirects:
         params["redirects"] = "1"
-    _, data = await _request(_wiki, WIKI_API, params, _wiki_headers(), WIKI_INTERVAL, is_parse=True)
+    _, data = await _request(_wiki, WIKI_API, params, _wiki_headers(), WIKI_INTERVAL,
+                             is_parse=True, max_wait=max_wait)
     if data is None:
         return None
     if "error" in data:  # 없는 페이지 등 (MediaWiki는 200 + error로 응답)
@@ -114,9 +141,10 @@ async def wiki_parse(page: str, redirects: bool = False) -> str | None:
     return data.get("parse", {}).get("wikitext", {}).get("*", "")
 
 
-async def wiki_query(params: dict) -> dict | None:
+async def wiki_query(params: dict, max_wait: float | None = None) -> dict | None:
     """action=query 등 가벼운 위키 요청."""
-    _, data = await _request(_wiki, WIKI_API, {**params, "format": "json"}, _wiki_headers(), WIKI_INTERVAL)
+    _, data = await _request(_wiki, WIKI_API, {**params, "format": "json"}, _wiki_headers(),
+                             WIKI_INTERVAL, max_wait=max_wait)
     return data
 
 

@@ -56,9 +56,9 @@ async def check_owcs():
 
         # Liquipedia 호출 간격·429 대기는 liquipedia 모듈이 모든 모듈에 걸쳐 함께 관리
 
-        # ── 경기 1시간 전 알림 ───────────────────────────────
-        # v3 API에 없는 위키 경기(LCQ/Seeding/Playoffs)도 포함
-        wiki = owcs_module._wiki_cache.get("matches", [])
+        # ── 경기 30분 전 알림 ───────────────────────────────
+        # v3 API에 없는 위키 경기(LCQ/Seeding/Playoffs)도 포함 — 캐시 주기(1시간)마다 위키도 갱신
+        wiki = await owcs_module.fetch_page_schedule()
         all_schedules = list({owcs_module.match_id(m): m for m in schedules + wiki}.values())
         targets = owcs_module.get_notify_targets(all_schedules)
         for match in targets:

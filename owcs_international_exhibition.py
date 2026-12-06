@@ -11,11 +11,11 @@ KST      = timezone(timedelta(hours=9))
 CEST     = timezone(timedelta(hours=2))
 _BASE    = os.path.dirname(os.path.abspath(__file__))
 
-TOURNAMENTS = [
+TOURNAMENTS = liquipedia.tournaments("OWCS_INT_TOURNAMENTS", [
     "Overwatch Champions Series 2026 - Midseason Championship",
     "Overwatch Champions Series 2026 - Midseason Championship - Group Stage",
     "Overwatch Champions Series 2026 - Midseason Championship - Playoffs",
-]
+])
 
 CACHE_FILE           = os.path.join(_BASE, "owcs_international_exhibition_cache.json")
 INFO_CACHE_FILE      = os.path.join(_BASE, "owcs_international_exhibition_info_cache.json")
