@@ -242,9 +242,18 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
                     col1 = col2 = TEXT if t1 != "TBD" else GRAY
                     if t2 == "TBD":
                         col2 = GRAY
-                    vs = "VS"
-                    draw.text((CX - draw.textlength(vs, font=f_vs) / 2, cy - 14), vs,
-                              font=f_vs, fill=RED if st == "live" else DIM)
+                    if st == "live" and m.get("live_score1") is not None:
+                        # 진행 중 세트 스코어 (Liquipedia)
+                        s1, s2 = str(m["live_score1"]), str(m["live_score2"])
+                        colon_w = draw.textlength(":", font=f_score)
+                        draw.text((CX - colon_w / 2, cy - 22), ":", font=f_score, fill=RED)
+                        draw.text((CX - colon_w / 2 - 14 - draw.textlength(s1, font=f_score), cy - 22), s1,
+                                  font=f_score, fill=RED)
+                        draw.text((CX + colon_w / 2 + 14, cy - 22), s2, font=f_score, fill=RED)
+                    else:
+                        vs = "VS"
+                        draw.text((CX - draw.textlength(vs, font=f_vs) / 2, cy - 14), vs,
+                                  font=f_vs, fill=RED if st == "live" else DIM)
 
                 n1 = _truncate(draw, t1, font1, NAME_MAX)
                 n2 = _truncate(draw, t2, font2, NAME_MAX)
@@ -260,7 +269,7 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
                 y += ROW_H
 
         # ── 푸터 ────────────────────────────────────────
-        foot = "출처: OWTICS.GG (구글 캘린더 구독)  ·  결과는 경기 후 수 시간 늦게 반영될 수 있음"
+        foot = "출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)"
         draw.text((PAD, y + 15), foot, font=f_foot, fill=DIM)
 
     buf = io.BytesIO()

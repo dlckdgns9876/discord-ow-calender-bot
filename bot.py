@@ -302,7 +302,7 @@ async def check_gcal():
             upcoming = gcal_owcs.get_upcoming(matches, days=7, limit=5)
             if upcoming:
                 embed.add_field(name="📅 다음 경기", value=gcal_owcs.schedule_lines(upcoming), inline=False)
-            embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과는 수 시간 늦게 반영될 수 있음")
+            embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)")
 
             # 결과가 나온 날짜들의 경기 전체(결과·진행 중·예정)를 이미지로
             result_days = {m["dt"].date() for m in new_results}
@@ -355,7 +355,7 @@ async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     upcoming = gcal_owcs.get_upcoming(matches, days=일수)
     embed = discord.Embed(title=f"📅 OWCS 일정 (향후 {일수}일)", color=discord.Color.blurple(),
                           description=gcal_owcs.schedule_lines(upcoming[:25]))
-    embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독)")
+    embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)")
     await interaction.followup.send(embed=embed)
 
 

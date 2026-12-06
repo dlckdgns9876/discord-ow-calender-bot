@@ -1,6 +1,6 @@
 """구글 캘린더(OWTICS 피드를 구독한 캘린더)에서 OWCS 경기 일정을 읽는 모듈.
 
-Liquipedia 대신 구글 캘린더 API를 사용한다.
+일정은 구글 캘린더 API, 결과는 Liquipedia 대진표(lp_results.py)가 있으면 그것을 먼저 쓴다.
 필요한 환경변수 (.env):
     GCAL_CLIENT_ID      OAuth 클라이언트 ID
     GCAL_CLIENT_SECRET  OAuth 클라이언트 보안 비밀번호
@@ -22,6 +22,8 @@ from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
+
+import lp_results
 
 KST = timezone(timedelta(hours=9))
 
@@ -212,6 +214,13 @@ async def fetch_matches(force: bool = False) -> list:
                     print(f"GCAL: match_time_overrides[{m['id']}] 무시: {e}")
             fixed.append(m)
         matches = fixed
+    # Liquipedia 대진표에서 결과를 먼저 반영 (캘린더는 2~4시간 늦음). 실패하면 캘린더 값 그대로
+    try:
+        now = datetime.now(KST)
+        live = any(status(m, now) in ("live", "pending") for m in matches)
+        matches = lp_results.apply(matches, await lp_results.fetch(live=live))
+    except Exception as e:
+        print(f"Liquipedia 결과 반영 실패 (캘린더 값 사용): {e}")
     return sorted(matches + load_events(extra), key=lambda x: x["dt"])
 
 

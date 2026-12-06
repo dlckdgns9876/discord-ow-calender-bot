@@ -229,10 +229,14 @@ async def draw_bracket(bracket: dict, matches: list, now: datetime | None = None
                 sc = str((m["score1"], m["score2"])[i])
                 draw.text((x + BOX_W - 14 - draw.textlength(sc, font=f_score), cy - 11), sc,
                           font=f_score, fill=DIM if lose else TEXT)
+            elif live and m.get("live_score1") is not None:
+                sc = str((m["live_score1"], m["live_score2"])[i])
+                draw.text((x + BOX_W - 14 - draw.textlength(sc, font=f_score), cy - 11), sc,
+                          font=f_score, fill=RED)
             if i == 0:
                 draw.line([(x + 8, ry + ROW_H), (x + BOX_W - 8, ry + ROW_H)], fill=(238, 240, 245))
 
-    foot = "출처: OWTICS.GG (구글 캘린더 구독) · 결과는 경기 후 수 시간 늦게 반영될 수 있음"
+    foot = "출처: OWTICS.GG (구글 캘린더 구독) · 결과: Liquipedia (CC-BY-SA)"
     draw.text((PAD, height - 28), foot, font=f_hdr, fill=DIM)
 
     buf = io.BytesIO()
