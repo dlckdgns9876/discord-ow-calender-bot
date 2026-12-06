@@ -352,7 +352,7 @@ async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
     await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="owcs대진표", description="진행 중인 대회의 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다")
+@bot.tree.command(name="owcs국제전대진표", description="진행 중인 국제전의 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다")
 async def show_bracket(interaction: discord.Interaction):
     await interaction.response.defer()
     matches = await gcal_owcs.fetch_matches()
