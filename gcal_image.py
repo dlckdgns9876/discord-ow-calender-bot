@@ -24,20 +24,19 @@ STATUS_W = 170                         # 왼쪽 상태 칸
 CX       = (PAD + STATUS_W + W - PAD) // 2   # 대진 영역 가운데
 NAME_MAX = 230
 
-BG       = (14, 15, 22)
-HEADER   = (22, 24, 36)
-DAY_BAR  = (30, 33, 48)
-ROW_A    = (19, 21, 31)
-ROW_B    = (23, 25, 37)
-LIVE_BG  = (58, 20, 28)
-LINE     = (44, 47, 66)
-TEXT     = (238, 240, 246)
-GRAY     = (140, 146, 168)
-DIM      = (96, 100, 122)
-RED      = (240, 66, 66)
-GOLD     = (255, 198, 64)
-AMBER    = (240, 168, 60)
-LOGO_BADGE = (226, 229, 238, 255)
+BG       = (255, 255, 255)
+HEADER   = (255, 255, 255)
+DAY_BAR  = (243, 245, 249)
+ROW_A    = (255, 255, 255)
+ROW_B    = (250, 251, 253)
+LIVE_BG  = (255, 237, 239)
+LINE     = (228, 231, 238)
+TEXT     = (22, 26, 42)
+GRAY     = (108, 114, 136)
+DIM      = (165, 170, 186)
+RED      = (222, 38, 50)
+GOLD     = (232, 118, 0)     # 이긴 쪽 점수 (흰 배경에서 잘 보이는 주황)
+AMBER    = (204, 120, 16)
 
 WEEKDAY = "월화수목금토일"
 
@@ -50,23 +49,23 @@ def _truncate(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> str:
     return text + "…"
 
 
-def _is_dark(img: Image.Image) -> bool:
-    """불투명한 픽셀의 평균 밝기가 낮으면 어두운 로고 (어두운 배경에서 안 보임)."""
-    px = [(r, g, b) for r, g, b, a in img.getdata() if a > 128]
-    if not px:
-        return False
-    lum = sum(0.299 * r + 0.587 * g + 0.114 * b for r, g, b in px) / len(px)
-    return lum < 70
+def _cutout(img: Image.Image) -> Image.Image:
+    """배경이 칠해진 로고면 네 모서리와 이어진 배경색을 투명하게 지움 (이미 투명하면 그대로)."""
+    img = img.convert("RGBA")
+    alpha = img.getchannel("A")
+    if sum(1 for a in alpha.getdata() if a < 128) / (img.width * img.height) >= 0.02:
+        return img                      # 이미 누끼된 로고
+    w, h = img.size
+    for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        if img.getpixel(corner)[3] > 0:
+            ImageDraw.floodfill(img, corner, (0, 0, 0, 0), thresh=40)
+    return img
 
 
 def _fit(img: Image.Image) -> Image.Image:
-    img = img.convert("RGBA")
-    dark = _is_dark(img)
-    inner = LOGO - 12 if dark else LOGO
-    img.thumbnail((inner, inner), Image.LANCZOS)
+    img = _cutout(img)
+    img.thumbnail((LOGO, LOGO), Image.LANCZOS)
     canvas = Image.new("RGBA", (LOGO, LOGO), (0, 0, 0, 0))
-    if dark:   # 어두운 로고는 밝은 원 위에
-        ImageDraw.Draw(canvas).ellipse([0, 0, LOGO - 1, LOGO - 1], fill=LOGO_BADGE)
     canvas.paste(img, ((LOGO - img.width) // 2, (LOGO - img.height) // 2), img)
     return canvas
 
@@ -148,6 +147,7 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
     with Pilmoji(img) as pm:
         # ── 헤더 ────────────────────────────────────────
         draw.rectangle([0, 0, W, HEADER_H], fill=HEADER)
+        draw.line([(0, HEADER_H - 1), (W, HEADER_H - 1)], fill=LINE, width=2)
         label = matches[0]["label"] if matches else "OWCS"
         title, _, stage = label.partition(" · ")
         draw.text((PAD, 22), title, font=f_title, fill=TEXT)
