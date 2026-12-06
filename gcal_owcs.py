@@ -5,7 +5,8 @@ Liquipedia 대신 구글 캘린더 API를 사용한다.
     GCAL_CLIENT_ID      OAuth 클라이언트 ID
     GCAL_CLIENT_SECRET  OAuth 클라이언트 보안 비밀번호
     GCAL_REFRESH_TOKEN  gcal_auth.py 로 한 번 발급받은 refresh token
-    GCAL_CALENDAR_ID    구독한 캘린더 ID (예: xxxx@import.calendar.google.com)
+    GCAL_CALENDAR_ID    (선택) 읽을 캘린더 ID, 쉼표로 여러 개. 없어도 URL로 구독한 캘린더를 자동으로 찾음
+    GCAL_AUTO_DISCOVER  (선택) 0 이면 자동 탐색 끔
 
 이벤트 형식 (OWTICS 피드):
     제목: "🎮 Team Liquid vs TSM (2-0)"   ← 종료 후 점수가 붙음
@@ -17,6 +18,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 
 import aiohttp
@@ -25,6 +27,8 @@ KST = timezone(timedelta(hours=9))
 
 TOKEN_URL  = "https://oauth2.googleapis.com/token"
 EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/{cal}/events"
+CAL_LIST_URL = "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+CAL_LIST_TTL = 3600   # 구독 캘린더 목록은 1시간마다 다시 확인
 
 CACHE_TTL = 300
 
@@ -41,13 +45,44 @@ _TITLE_RE = re.compile(r"^\W*(?P<t1>.+?)\s+vs\s+(?P<t2>.+?)(?:\s*\((?P<s1>\d+)\s
 _MATCH_RE = re.compile(r"/match/(\d+)")
 
 _token: dict = {"value": "", "expires_at": 0.0}
-_cache: dict = {"matches": [], "updated_at": 0.0}
+_cache: dict = {"matches": [], "updated_at": 0.0, "by_cal": {}}
+_cal_list: dict = {"ids": [], "updated_at": 0.0}
 _lock = asyncio.Lock()
 
 
 def is_configured() -> bool:
-    return all(os.getenv(k) for k in
-               ("GCAL_CLIENT_ID", "GCAL_CLIENT_SECRET", "GCAL_REFRESH_TOKEN", "GCAL_CALENDAR_ID"))
+    # GCAL_CALENDAR_ID 는 선택 — 없으면 구독 캘린더를 자동으로 찾는다
+    return all(os.getenv(k) for k in ("GCAL_CLIENT_ID", "GCAL_CLIENT_SECRET", "GCAL_REFRESH_TOKEN"))
+
+
+def _explicit_ids() -> list[str]:
+    """.env 의 GCAL_CALENDAR_ID (쉼표로 여러 개 가능). 이 캘린더는 OWTICS 링크가 없는 일정도 읽는다."""
+    return [c.strip() for c in os.getenv("GCAL_CALENDAR_ID", "").split(",") if c.strip()]
+
+
+def _auto_discover() -> bool:
+    return os.getenv("GCAL_AUTO_DISCOVER", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+async def _discover(session: aiohttp.ClientSession, token: str) -> list[str]:
+    """URL로 구독한 캘린더(…@import.calendar.google.com) 목록. 1시간 캐시, 실패하면 이전 목록."""
+    if time.time() - _cal_list["updated_at"] < CAL_LIST_TTL:
+        return _cal_list["ids"]
+    try:
+        async with session.get(CAL_LIST_URL, params={"maxResults": "250"},
+                               headers={"Authorization": f"Bearer {token}"},
+                               timeout=aiohttp.ClientTimeout(total=15)) as resp:
+            body = await resp.json(content_type=None)
+            if resp.status != 200:
+                raise RuntimeError(f"HTTP {resp.status}: {body.get('error', {}).get('message')}")
+        ids = [c["id"] for c in body.get("items", []) if c.get("id", "").endswith("@import.calendar.google.com")]
+        if ids != _cal_list["ids"]:
+            print(f"GCAL: 구독 캘린더 {len(ids)}개 발견: " + ", ".join(c.get("summary", "?") for c in body.get("items", []) if c.get("id") in ids))
+        _cal_list["ids"] = ids
+    except Exception as e:
+        print(f"GCAL: 캘린더 목록 조회 실패 (이전 목록 사용): {e}")
+    _cal_list["updated_at"] = time.time()
+    return _cal_list["ids"]
 
 
 async def _access_token(session: aiohttp.ClientSession) -> str:
@@ -181,7 +216,10 @@ async def fetch_matches(force: bool = False) -> list:
 
 
 async def _fetch_calendar(force: bool = False) -> list:
-    """지난 10일 ~ 앞으로 30일 경기. 실패하면 이전 캐시를 그대로 돌려준다."""
+    """지난 10일 ~ 앞으로 30일 경기.
+    읽는 캘린더 = GCAL_CALENDAR_ID(있으면) + URL로 구독한 캘린더 전부(자동 탐색).
+    자동으로 찾은 캘린더에서는 OWTICS 경기 링크가 있는 일정만 쓴다 (카카오톡 캘린더 등 제외).
+    캘린더별로 실패하면 그 캘린더는 이전 결과를 유지한다."""
     if not force and time.time() - _cache["updated_at"] < CACHE_TTL:
         return _cache["matches"]
     async with _lock:
@@ -195,19 +233,39 @@ async def _fetch_calendar(force: bool = False) -> list:
             "orderBy":      "startTime",
             "maxResults":   "250",
         }
-        url = EVENTS_URL.format(cal=os.getenv("GCAL_CALENDAR_ID", ""))
+        explicit = _explicit_ids()
         try:
             async with aiohttp.ClientSession() as session:
                 token = await _access_token(session)
-                async with session.get(url, params=params,
-                                       headers={"Authorization": f"Bearer {token}"},
-                                       timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    body = await resp.json(content_type=None)
-                    if resp.status != 200:
-                        raise RuntimeError(f"HTTP {resp.status}: {body.get('error', {}).get('message')}")
-            matches = [m for ev in body.get("items", []) if (m := _parse_event(ev))]
-            _cache["matches"] = sorted(matches, key=lambda x: x["dt"])
-            print(f"GCAL: {len(matches)}경기 로드")
+                discovered = await _discover(session, token) if _auto_discover() else []
+                cal_ids = explicit + [c for c in discovered if c not in explicit]
+                if not cal_ids:
+                    print("GCAL: 읽을 캘린더가 없습니다 — OWTICS 캘린더를 구글 캘린더에 URL로 구독해 주세요")
+                for cal in cal_ids:
+                    try:
+                        async with session.get(EVENTS_URL.format(cal=quote(cal, safe="@.")), params=params,
+                                               headers={"Authorization": f"Bearer {token}"},
+                                               timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                            body = await resp.json(content_type=None)
+                            if resp.status != 200:
+                                raise RuntimeError(f"HTTP {resp.status}: {body.get('error', {}).get('message')}")
+                        items = body.get("items", [])
+                        if cal not in explicit:
+                            items = [ev for ev in items if _MATCH_RE.search(ev.get("description", "") or "")
+                                     and "owtics" in (ev.get("description", "") or "").lower()]
+                        _cache["by_cal"][cal] = [m for ev in items if (m := _parse_event(ev))]
+                    except Exception as e:
+                        print(f"GCAL: 캘린더 {cal[:12]}… 로드 실패 (이전 결과 유지): {e}")
+                # 구독을 해지한 캘린더는 제외
+                for cal in list(_cache["by_cal"]):
+                    if cal not in cal_ids:
+                        del _cache["by_cal"][cal]
+            merged = {}
+            for cal_matches in _cache["by_cal"].values():
+                for m in cal_matches:
+                    merged.setdefault(m["id"], m)      # 같은 경기가 여러 캘린더에 있으면 하나만
+            _cache["matches"] = sorted(merged.values(), key=lambda x: x["dt"])
+            print(f"GCAL: 캘린더 {len(_cache['by_cal'])}개에서 {len(_cache['matches'])}경기 로드")
         except Exception as e:
             print(f"GCAL: 로드 실패: {e}")
         _cache["updated_at"] = time.time()
