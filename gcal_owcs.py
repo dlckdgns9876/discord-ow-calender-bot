@@ -32,7 +32,10 @@ CACHE_TTL = 300
 EVENTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "special_events.json")
 
 # 경기·일정 시작 전 알림 시점(분)
-REMIND_MINUTES = (30, 15)  # 5분. 구글 쪽 구독 갱신 자체가 몇 시간 단위라 더 자주 볼 필요는 없음
+REMIND_MINUTES = (30, 15)
+
+# 결과가 들어오기 전까지 경기를 '진행 중'으로 보는 최소 시간
+LIVE_MIN_DURATION = timedelta(hours=3)  # 5분. 구글 쪽 구독 갱신 자체가 몇 시간 단위라 더 자주 볼 필요는 없음
 
 _TITLE_RE = re.compile(r"^\W*(?P<t1>.+?)\s+vs\s+(?P<t2>.+?)(?:\s*\((?P<s1>\d+)\s*-\s*(?P<s2>\d+)\))?\s*$")
 _MATCH_RE = re.compile(r"/match/(\d+)")
@@ -101,7 +104,8 @@ def _parse_event(ev: dict) -> dict | None:
 def _read_extra() -> dict:
     """special_events.json 읽기. 형식:
     {
-      "calendar_time_offset_minutes": -60,   # (선택) 캘린더 경기 시각 보정 (분)
+      "calendar_time_offset_minutes": 0,     # (선택) 모든 캘린더 경기 시각 보정 (분)
+      "match_time_overrides": {"2951": "2026-12-06T18:00:00+09:00"},   # (선택) 경기별 시작 시각
       "events": [{"id": "...", "title": "...", "start": "2026-12-06T17:30:00+09:00",
                   "end": "...(선택, 기본 30분)", "label": "...(선택)", "emoji": "📢(선택)"}]
     }
@@ -160,11 +164,24 @@ async def fetch_matches(force: bool = False) -> list:
         offset = timedelta(0)
     if offset:
         matches = [{**m, "dt": m["dt"] + offset, "end": m["end"] + offset} for m in matches]
+    # 경기별 시작 시각 지정 (경기 번호 = OWTICS match id). 경기 길이는 유지
+    overrides = extra.get("match_time_overrides", {}) or {}
+    if overrides:
+        fixed = []
+        for m in matches:
+            if m["id"] in overrides:
+                try:
+                    new = datetime.fromisoformat(overrides[m["id"]]).astimezone(KST)
+                    m = {**m, "dt": new, "end": new + (m["end"] - m["dt"])}
+                except Exception as e:
+                    print(f"GCAL: match_time_overrides[{m['id']}] 무시: {e}")
+            fixed.append(m)
+        matches = fixed
     return sorted(matches + load_events(extra), key=lambda x: x["dt"])
 
 
 async def _fetch_calendar(force: bool = False) -> list:
-    """지난 3일 ~ 앞으로 30일 경기. 실패하면 이전 캐시를 그대로 돌려준다."""
+    """지난 10일 ~ 앞으로 30일 경기. 실패하면 이전 캐시를 그대로 돌려준다."""
     if not force and time.time() - _cache["updated_at"] < CACHE_TTL:
         return _cache["matches"]
     async with _lock:
@@ -172,7 +189,7 @@ async def _fetch_calendar(force: bool = False) -> list:
             return _cache["matches"]
         now = datetime.now(timezone.utc)
         params = {
-            "timeMin":      (now - timedelta(days=3)).isoformat(),
+            "timeMin":      (now - timedelta(days=10)).isoformat(),   # 대진표용으로 대회 첫날까지
             "timeMax":      (now + timedelta(days=30)).isoformat(),
             "singleEvents": "true",
             "orderBy":      "startTime",
@@ -259,7 +276,9 @@ def status(m: dict, now: datetime | None = None) -> str:
     now = now or datetime.now(KST)
     if m["finished"] or (is_event(m) and now >= m["end"]):
         return "done"
-    if m["dt"] <= now < m["end"]:
+    # 캘린더의 종료 시각은 대략값(1시간 30분 등)이라 5전3선승·7전4선승은 더 길어짐 → 경기는 최소 3시간까지 진행 중으로 봄
+    live_until = m["end"] if is_event(m) else max(m["end"], m["dt"] + LIVE_MIN_DURATION)
+    if m["dt"] <= now < live_until:
         return "live"
     if now >= m["end"]:
         return "pending"

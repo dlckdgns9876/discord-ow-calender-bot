@@ -25,6 +25,7 @@ import owcs_international_exhibition as owcs_int_module
 import owcs_image
 import gcal_owcs
 import gcal_image
+import bracket_image
 
 load_dotenv()
 
@@ -356,6 +357,28 @@ async def show_gcal_schedule(interaction: discord.Interaction, 일수: int = 7):
                           description=gcal_owcs.schedule_lines(upcoming[:25]))
     embed.set_footer(text="출처: OWTICS.GG (구글 캘린더 구독)")
     await interaction.followup.send(embed=embed)
+
+
+@bot.tree.command(name="owcs대진표", description="대회 포맷과 대진표(승자조·패자조·결승)를 이미지로 보여줍니다 (구글 캘린더 기준)")
+async def show_bracket(interaction: discord.Interaction):
+    await interaction.response.defer()
+    if not gcal_owcs.is_configured():
+        await interaction.followup.send("구글 캘린더 연동이 설정되지 않았습니다 (.env 의 GCAL_* 값).", ephemeral=True)
+        return
+    bracket = bracket_image.load_bracket()
+    if not bracket:
+        await interaction.followup.send("대진표 정보(brackets.json)가 없습니다.", ephemeral=True)
+        return
+    try:
+        buf = await bracket_image.draw_bracket(bracket, await gcal_owcs.fetch_matches())
+    except Exception as e:
+        print(f"대진표 이미지 생성 실패: {e}")
+        await interaction.followup.send(f"대진표를 그리지 못했습니다: {e}", ephemeral=True)
+        return
+    await interaction.followup.send(
+        content=f"🏆 **{bracket.get('title', '대진표')}** 대진표",
+        file=discord.File(buf, filename="owcs_bracket.png"),
+    )
 
 
 @bot.tree.command(name="ping", description="봇 응답 확인")

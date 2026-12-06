@@ -1,0 +1,67 @@
+{
+  "_설명": "/owcs대진표 용 대진 구조. 팀·점수·시각은 구글 캘린더(OWTICS)에서 경기 번호(id)로 가져온다. slots: 각 자리에 들어오는 팀 출처 (W15 = 15경기 승자, L20 = 20경기 패자, seed = 시드). 캘린더 경기 제목의 팀 순서와 같아야 함",
+  "default": "owcs-world-finals-2026",
+  "tournaments": {
+    "owcs-world-finals-2026": {
+      "title": "2026 OWCS WORLD FINALS",
+      "period": "12월 2일 – 12월 6일 · Guangzhou",
+      "format": "더블 엘리미네이션 · 2선승, 3선승 (결승 4선승)",
+      "short_names": {
+        "T1": "T1", "Crazy Raccoon": "CR", "ZETA DIVISION": "ZETA", "Dallas Fuel": "DAL",
+        "Team Liquid": "TL", "TSM": "TSM", "Team Peps": "PEPS", "Spacestation Gaming": "SSG",
+        "All Gamers": "AG", "VARREL": "VL", "Twisted Minds": "TM", "Weibo Gaming": "WBG"
+      },
+      "seeds": {
+        "T1": 1, "Twisted Minds": 2, "Dallas Fuel": 3, "Weibo Gaming": 4, "Crazy Raccoon": 5,
+        "Team Peps": 6, "Team Liquid": 7, "All Gamers": 8, "ZETA DIVISION": 9, "TSM": 10,
+        "Spacestation Gaming": 11, "VARREL": 12
+      },
+      "sections": [
+        {
+          "name": "승자조 (Upper Bracket)",
+          "rounds": [
+            {"name": "UB Round 1", "bo": "2선승", "show_seeds": true, "matches": [3, 1, 4, 2]},
+            {"name": "UB Quarterfinals", "bo": "3선승", "show_seeds": true, "matches": [8, 7, 6, 5]},
+            {"name": "UB Semifinals", "bo": "3선승", "matches": [15, 16]},
+            {"name": "UB Final", "bo": "3선승", "matches": [20]}
+          ]
+        },
+        {
+          "name": "패자조 (Lower Bracket)",
+          "rounds": [
+            {"name": "LB Round 1", "bo": "2선승", "matches": [9, 10, 12, 11]},
+            {"name": "LB Round 2", "bo": "3선승", "matches": [13, 14]},
+            {"name": "LB Quarterfinals", "bo": "3선승", "matches": [17, 18]},
+            {"name": "LB Semifinals", "bo": "3선승", "matches": [19]},
+            {"name": "LB Final", "bo": "3선승", "matches": [21]}
+          ]
+        }
+      ],
+      "grand_final": {"name": "Grand Final", "bo": "4선승", "match": 22},
+      "matches": {
+        "1":  {"id": "2930", "slots": ["seed", "seed"]},
+        "2":  {"id": "2931", "slots": ["seed", "seed"]},
+        "3":  {"id": "2932", "slots": ["seed", "seed"]},
+        "4":  {"id": "2933", "slots": ["seed", "seed"]},
+        "5":  {"id": "2934", "slots": ["seed", "W2"]},
+        "6":  {"id": "2935", "slots": ["seed", "W4"]},
+        "7":  {"id": "2936", "slots": ["seed", "W1"]},
+        "8":  {"id": "2937", "slots": ["seed", "W3"]},
+        "9":  {"id": "2938", "slots": ["L5", "L3"]},
+        "10": {"id": "2939", "slots": ["L6", "L1"]},
+        "11": {"id": "2941", "slots": ["L8", "L2"]},
+        "12": {"id": "2940", "slots": ["L7", "L4"]},
+        "13": {"id": "2942", "slots": ["W9", "W10"]},
+        "14": {"id": "2943", "slots": ["W12", "W11"]},
+        "15": {"id": "2944", "slots": ["W8", "W7"]},
+        "16": {"id": "2945", "slots": ["W6", "W5"]},
+        "17": {"id": "2946", "slots": ["L15", "W13"]},
+        "18": {"id": "2947", "slots": ["L16", "W14"]},
+        "19": {"id": "2948", "slots": ["W17", "W18"]},
+        "20": {"id": "2949", "slots": ["W15", "W16"]},
+        "21": {"id": "2950", "slots": ["L20", "W19"]},
+        "22": {"id": "2951", "slots": ["W20", "W21"]}
+      }
+    }
+  }
+}
