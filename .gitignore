@@ -7,3 +7,5 @@ __pycache__/
 venv/
 # owcs_cache.json  # 임시 서버 배포용으로 추적 허용
 client_secret*.json
+logos/cache/
+logo_url_cache.json

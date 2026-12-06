@@ -3,12 +3,12 @@ import re
 import time
 import json
 import asyncio
-import aiohttp
+
+import liquipedia
 from datetime import datetime, timezone, timedelta
 
 KST        = timezone(timedelta(hours=9))
 TOURNAMENT = "Overwatch World Cup 2026"
-API_BASE   = "https://api.liquipedia.net/api/v3/match"
 _BASE      = os.path.dirname(os.path.abspath(__file__))
 CACHE_FILE = os.path.join(_BASE, "owwc_cache.json")
 CACHE_TTL  = 3600
@@ -17,9 +17,7 @@ _cache      = {"matches": [], "updated_at": 0}
 _fetch_lock = asyncio.Lock()
 
 
-def _headers():
-    key = os.getenv("LIQUIPEDIA_API_KEY", "")
-    return {"Authorization": f"Apikey {key}", "Accept": "application/json"}
+
 
 
 def _load_cache():
@@ -80,45 +78,19 @@ def _parse_match(raw):
 
 async def fetch_matches() -> list:
     global _cache
-    if time.time() - _cache["updated_at"] < CACHE_TTL:
+    if time.time() - _cache["updated_at"] < liquipedia.adaptive_ttl(_cache["matches"], CACHE_TTL):
         return _cache["matches"]
     async with _fetch_lock:
-        if time.time() - _cache["updated_at"] < CACHE_TTL:
+        if time.time() - _cache["updated_at"] < liquipedia.adaptive_ttl(_cache["matches"], CACHE_TTL):
             return _cache["matches"]
-        try:
-            params = {
-                "wiki": "overwatch",
-                "conditions": f"[[tournament::{TOURNAMENT}]]",
-                "limit": "100",
-            }
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    API_BASE, params=params, headers=_headers(),
-                    timeout=aiohttp.ClientTimeout(total=15)
-                ) as resp:
-                    if resp.status == 429:
-                        try:
-                            retry_after = int(resp.headers.get("Retry-After", CACHE_TTL))
-                        except (ValueError, TypeError):
-                            retry_after = CACHE_TTL
-                        print(f"OWWC: 429 — {retry_after}초 후 재시도 예정")
-                        _cache["updated_at"] = time.time() + retry_after - CACHE_TTL
-                        _save_cache()
-                        return _cache["matches"]
-                    if resp.status != 200:
-                        print(f"OWWC: HTTP {resp.status}")
-                        _cache["updated_at"] = time.time()
-                        _save_cache()
-                        return _cache["matches"]
-                    data = await resp.json()
+        params = {"wiki": "overwatch", "conditions": f"[[tournament::{TOURNAMENT}]]", "limit": "100"}
+        _, data = await liquipedia.v3("match", params)
+        _cache["updated_at"] = time.time()
+        if data is not None:
             matches = [m for raw in data.get("result", []) if (m := _parse_match(raw))]
             print(f"OWWC: {len(matches)}경기 로드")
             _cache = {"matches": matches, "updated_at": time.time()}
-            _save_cache()
-        except Exception as e:
-            print(f"OWWC: 로드 실패: {e}")
-            _cache["updated_at"] = time.time()
-            _save_cache()
+        _save_cache()
         return _cache["matches"]
 
 
@@ -172,7 +144,6 @@ _COUNTRY_CODE = {
 
 
 # ── OWWC Group Stage Wiki 파싱 ─────────────────────────────────
-WIKI_API      = "https://liquipedia.net/overwatch/api.php"
 _GS_WIKI_PAGES = [
     "Overwatch_World_Cup/2026/Group_Stage",
     "Overwatch_World_Cup/2026",
@@ -203,26 +174,8 @@ def _save_gs_cache():
         pass
 
 
-async def _wiki_fetch(session: aiohttp.ClientSession, page: str) -> str:
-    hdrs = {"User-Agent": "DiscordOWCSBot/1.0 (contact: chang431@gmail.com)"}
-    try:
-        async with session.get(
-            WIKI_API,
-            params={"action": "parse", "page": page, "prop": "wikitext",
-                    "format": "json", "redirects": "1"},
-            headers=hdrs, timeout=aiohttp.ClientTimeout(total=15),
-        ) as r:
-            if r.status == 429:
-                print(f"OWWC GS: 위키 429 ({page})")
-                return ""
-            if r.status != 200:
-                print(f"OWWC GS: 위키 HTTP {r.status} ({page})")
-                return ""
-            d = await r.json(content_type=None)
-            return d.get("parse", {}).get("wikitext", {}).get("*", "")
-    except Exception as e:
-        print(f"OWWC GS: 위키 오류 {e}")
-        return ""
+async def _wiki_fetch(page: str) -> str:
+    return await liquipedia.wiki_parse(page, redirects=True) or ""
 
 
 def _strip_tmpl(s: str) -> str:
@@ -339,18 +292,17 @@ async def fetch_group_standings() -> list:
         if time.time() - _gs_cache.get("updated_at", 0) < GS_CACHE_TTL:
             return _gs_cache.get("groups", [])
 
-        async with aiohttp.ClientSession() as session:
-            wikitext = ""
-            for i, page in enumerate(_GS_WIKI_PAGES):
-                if i > 0:
-                    await asyncio.sleep(3)
-                wikitext = await _wiki_fetch(session, page)
-                if wikitext and "GroupTableLeague" in wikitext:
-                    print(f"OWWC GS: '{page}' 사용")
-                    break
+        wikitext = ""
+        for page in _GS_WIKI_PAGES:
+            wikitext = await _wiki_fetch(page)   # 간격은 liquipedia 모듈이 지킴
+            if wikitext and "GroupTableLeague" in wikitext:
+                print(f"OWWC GS: '{page}' 사용")
+                break
 
         groups = _parse_group_tables(wikitext) if wikitext else []
         print(f"OWWC GS: {len(groups)}개 그룹 파싱")
+        if not groups and _gs_cache.get("groups"):
+            groups = _gs_cache["groups"]   # 위키 호출 실패 시 기존 순위 유지
         _gs_cache = {"groups": groups, "updated_at": time.time()}
         _save_gs_cache()
         return groups

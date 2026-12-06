@@ -3,13 +3,13 @@ import re
 import time
 import json
 import asyncio
-import aiohttp
 from datetime import datetime, timezone, timedelta
+
+import liquipedia
 
 KST      = timezone(timedelta(hours=9))
 SOOP_URL = "https://www.sooplive.co.kr/station/owesports"
 
-API_BASE = "https://api.liquipedia.net/api/v3/match"
 
 TOURNAMENTS = [
     "Overwatch Champions Series 2026 - Korea Stage 1 - Regular Season",
@@ -20,7 +20,6 @@ TOURNAMENTS = [
     "Overwatch Champions Series 2026 - Korea Stage 2 - Regional Playoffs",
 ]
 
-WIKI_API      = "https://liquipedia.net/overwatch/api.php"
 WIKI_PAGE     = "Overwatch_Champions_Series/2026/Asia/Stage_2/Korea"
 WIKI_SECTIONS = {"Playoffs Seeding Decider Matches", "Last Chance Qualifier", "Regional Playoffs"}
 
@@ -63,11 +62,7 @@ def _load_wiki_cache():
         print(f"OWCS: 위키 캐시 로드 실패: {e}")
 
 
-def _headers() -> dict:
-    key = os.getenv("LIQUIPEDIA_API_KEY", "")
-    if not key:
-        print("OWCS: 경고: LIQUIPEDIA_API_KEY 환경변수가 설정되지 않았습니다!")
-    return {"Authorization": f"Apikey {key}", "Accept": "application/json"}
+
 
 
 def _load_cache():
@@ -130,49 +125,21 @@ def _parse_match(raw: dict) -> dict | None:
 
 async def fetch_schedules() -> list:
     global _cache
-    if time.time() - _cache["updated_at"] < CACHE_TTL:
+    if time.time() - _cache["updated_at"] < liquipedia.adaptive_ttl(_cache["matches"], CACHE_TTL):
         return _cache["matches"]
     async with _fetch_lock:
-        if time.time() - _cache["updated_at"] < CACHE_TTL:
+        if time.time() - _cache["updated_at"] < liquipedia.adaptive_ttl(_cache["matches"], CACHE_TTL):
             return _cache["matches"]
         conditions = " OR ".join(f"[[tournament::{t}]]" for t in TOURNAMENTS)
         params = {"wiki": "overwatch", "conditions": conditions, "limit": "500"}
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(API_BASE, params=params, headers=_headers(),
-                                       timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    if resp.status == 429:
-                        try:
-                            retry_after = int(resp.headers.get("Retry-After", CACHE_TTL))
-                        except (ValueError, TypeError):
-                            retry_after = CACHE_TTL
-                        print(f"OWCS: 429 — {retry_after}초 후 재시도 예정")
-                        _cache["updated_at"] = time.time() + retry_after - CACHE_TTL
-                        _save_cache()
-                        return _cache["matches"]
-                    if resp.status != 200:
-                        print(f"OWCS: HTTP {resp.status}")
-                        _cache["updated_at"] = time.time()
-                        _save_cache()
-                        return _cache["matches"]
-                    data = await resp.json()
-            if data.get("error"):
-                print(f"OWCS: API 오류: {data['error']}")
-                _cache["updated_at"] = time.time()
-                _save_cache()
-                return _cache["matches"]
-            all_matches = [m for raw in data.get("result", []) if (m := _parse_match(raw))]
-            print(f"OWCS: {len(all_matches)}경기 로드")
-        except Exception as e:
-            print(f"OWCS: 로드 실패: {e}")
-            _cache["updated_at"] = time.time()
-            _save_cache()
-            return _cache["matches"]
+        _, data = await liquipedia.v3("match", params)
+        _cache["updated_at"] = time.time()   # 실패해도 다음 주기까지는 다시 부르지 않음
+        all_matches = [m for raw in (data or {}).get("result", []) if (m := _parse_match(raw))]
         if not all_matches:
-            print("OWCS: 데이터 없음 — 기존 캐시 유지 (1시간 후 재시도)")
-            _cache["updated_at"] = time.time()
+            print("OWCS: 새 데이터 없음 — 기존 캐시 유지")
             _save_cache()
             return _cache["matches"]
+        print(f"OWCS: {len(all_matches)}경기 로드")
         unique = list({(m["dt"].isoformat(), m["team1"], m["team2"]): m for m in all_matches}.values())
         _cache = {"matches": sorted(unique, key=lambda x: x["dt"]), "updated_at": time.time()}
         _save_cache()
@@ -355,35 +322,17 @@ async def fetch_page_schedule() -> list:
     global _wiki_cache
     if time.time() - _wiki_cache["updated_at"] < CACHE_TTL:
         return _wiki_cache["matches"]
+    _wiki_cache["updated_at"] = time.time()
+    wikitext = await liquipedia.wiki_parse(WIKI_PAGE)
+    if wikitext is None:
+        return _wiki_cache["matches"]
     try:
-        params = {"action": "parse", "page": WIKI_PAGE, "prop": "wikitext", "format": "json"}
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                WIKI_API, params=params,
-                headers={"User-Agent": "DiscordOWCSBot/1.0 (contact: chang431@gmail.com)"},
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                if resp.status == 429:
-                    try:
-                        retry_after = int(resp.headers.get("Retry-After", CACHE_TTL))
-                    except (ValueError, TypeError):
-                        retry_after = CACHE_TTL
-                    print(f"OWCS: 위키 429 — {retry_after}초 후 재시도 예정")
-                    _wiki_cache["updated_at"] = time.time() + retry_after - CACHE_TTL
-                    return _wiki_cache["matches"]
-                if resp.status != 200:
-                    print(f"OWCS: 위키 HTTP {resp.status}")
-                    _wiki_cache["updated_at"] = time.time()
-                    return _wiki_cache["matches"]
-                data = await resp.json()
-        wikitext = data.get("parse", {}).get("wikitext", {}).get("*", "")
         matches = _parse_wikitext(wikitext)
         print(f"OWCS: 위키 파싱 {len(matches)}경기")
         _wiki_cache = {"matches": matches, "updated_at": time.time()}
         _save_wiki_cache()
     except Exception as e:
         print(f"OWCS: 위키 파싱 실패: {e}")
-        _wiki_cache["updated_at"] = time.time()
     return _wiki_cache["matches"]
 
 

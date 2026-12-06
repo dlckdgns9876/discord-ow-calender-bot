@@ -6,17 +6,15 @@ import asyncio
 import json
 import aiohttp
 from datetime import datetime, timezone, timedelta
+import hashlib
 from PIL import Image, ImageDraw, ImageFont
+
+import liquipedia
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
 FONT_BOLD    = os.path.join(_BASE, "fonts", "malgunbd.ttf")
 FONT_REGULAR = os.path.join(_BASE, "fonts", "malgun.ttf")
 
-LIQUIPEDIA_API = "https://liquipedia.net/overwatch/api.php"
-HEADERS = {
-    "User-Agent": "DiscordOWCSBot/1.0 (personal Discord bot; contact: chang431@gmail.com)",
-    "Accept-Encoding": "gzip",
-}
 
 IMG_W    = 960
 PAD      = 36
@@ -34,9 +32,8 @@ ACCENT    = (220, 90,  0)
 ON_AIR    = (200, 30,  30)
 
 _logo_cache: dict[str, str | None] = {}   # team → URL (None = 없음, 미등록 = 미조회)
-_wiki_last_req: float = 0.0               # 마지막 위키 API 호출 시각 (rate limit용)
-_WIKI_INTERVAL = 2.5                      # 최소 호출 간격 (초)
 _LOGO_URL_CACHE_FILE = os.path.join(_BASE, "logo_url_cache.json")
+_LOGO_IMG_CACHE_DIR  = os.path.join(_BASE, "logos", "cache")   # 다운로드한 로고 저장
 
 
 def _load_logo_url_cache():
@@ -64,96 +61,79 @@ def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
         return ImageFont.load_default()
 
 
-async def _wiki_get(session: aiohttp.ClientSession, params: dict) -> dict | None:
-    """Rate-limited Liquipedia 위키 API 호출. 429 시 None 반환 (캐시 안 함)."""
-    global _wiki_last_req
-    wait = _WIKI_INTERVAL - (time.monotonic() - _wiki_last_req)
-    if wait > 0:
-        await asyncio.sleep(wait)
-    try:
-        async with session.get(
-            LIQUIPEDIA_API, params=params, headers=HEADERS,
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as resp:
-            _wiki_last_req = time.monotonic()
-            if resp.status == 429:
-                return None   # rate limited — 캐시하지 않음
-            if resp.status != 200:
-                return {}
-            return await resp.json(content_type=None)
-    except Exception:
-        return {}
+
 
 
 async def _fetch_team_logo_url(team_name: str) -> str | None:
-    """팀 위키페이지 → 로고 파일명 → 이미지 URL"""
+    """팀 위키페이지 → 로고 파일명 → 이미지 URL (결과는 디스크에 영구 저장)"""
     if team_name in _logo_cache:
         return _logo_cache[team_name]
-
-    try:
-        async with aiohttp.ClientSession() as session:
-            # 1) 팀 페이지 위키텍스트에서 |imagedark= or |image= 파일명 파싱
-            data = await _wiki_get(session, {
-                "action": "parse", "page": team_name,
-                "prop": "wikitext", "format": "json", "redirects": "1",
-            })
-            if data is None:            # 429 — 나중에 재시도 가능하도록 캐시 안 함
-                return None
-            wikitext = data.get("parse", {}).get("wikitext", {}).get("*", "")
-
-            filename = None
-            for line in wikitext.split("\n"):
-                m = re.match(r"\|imagedark=(.+)", line.strip())
-                if not m:
-                    m = re.match(r"\|image=(.+)", line.strip())
-                if m:
-                    filename = m.group(1).strip()
-                    break
-
-            if not filename:
-                _logo_cache[team_name] = None
-                _save_logo_url_cache()
-                return None
-
-            # 2) File: URL 조회
-            data2 = await _wiki_get(session, {
-                "action": "query", "titles": f"File:{filename}",
-                "prop": "imageinfo", "iiprop": "url", "format": "json",
-            })
-            if data2 is None:           # 429 — 캐시하지 않고 다음 기회에 재시도
-                return None
-            pages = data2.get("query", {}).get("pages", {})
-            url = None
-            for page in pages.values():
-                info_list = page.get("imageinfo", [])
-                if info_list:
-                    url = info_list[0].get("url")
-            _logo_cache[team_name] = url
-            _save_logo_url_cache()      # 성공 시 디스크에 영구 저장
-            return url
-    except Exception as e:
-        print(f"[OWCS 로고] {team_name} 실패: {e}")
-        _logo_cache[team_name] = None
-        _save_logo_url_cache()
+    if team_name.upper() == "TBD":
         return None
+
+    # 1) 팀 페이지 위키텍스트에서 |imagedark= or |image= 파일명 파싱
+    wikitext = await liquipedia.wiki_parse(team_name, redirects=True)
+    if wikitext is None:        # 제한·오류 — 다음 기회에 재시도하도록 캐시 안 함
+        return None
+
+    filename = None
+    for line in wikitext.split("\n"):
+        m = re.match(r"\|imagedark=(.+)", line.strip()) or re.match(r"\|image=(.+)", line.strip())
+        if m:
+            filename = m.group(1).strip()
+            break
+
+    url = None
+    if filename:
+        # 2) File: URL 조회
+        data = await liquipedia.wiki_query({
+            "action": "query", "titles": f"File:{filename}",
+            "prop": "imageinfo", "iiprop": "url",
+        })
+        if data is None:
+            return None
+        for page in data.get("query", {}).get("pages", {}).values():
+            info_list = page.get("imageinfo", [])
+            if info_list:
+                url = info_list[0].get("url")
+
+    _logo_cache[team_name] = url
+    _save_logo_url_cache()
+    return url
+
+
+def _fit_logo(img: Image.Image) -> Image.Image:
+    img = img.convert("RGBA")
+    img.thumbnail((LOGO_SZ, LOGO_SZ), Image.LANCZOS)
+    canvas = Image.new("RGBA", (LOGO_SZ, LOGO_SZ), (0, 0, 0, 0))
+    canvas.paste(img, ((LOGO_SZ - img.width) // 2, (LOGO_SZ - img.height) // 2))
+    return canvas
 
 
 async def _download_logo(url: str) -> Image.Image | None:
+    """로고 이미지. 한 번 받은 것은 logos/cache/ 에 저장해 다시 받지 않는다."""
     if not url:
         return None
+    path = os.path.join(_LOGO_IMG_CACHE_DIR, hashlib.sha1(url.encode()).hexdigest()[:16] + ".png")
+    if os.path.exists(path):
+        try:
+            return _fit_logo(Image.open(path))
+        except Exception:
+            pass
     try:
         async with aiohttp.ClientSession() as session:
-            async with session.get(url, headers={"User-Agent": HEADERS["User-Agent"]},
+            async with session.get(url, headers={"User-Agent": liquipedia.user_agent()},
                                    timeout=aiohttp.ClientTimeout(total=8)) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    img = Image.open(io.BytesIO(data)).convert("RGBA")
-                    img.thumbnail((LOGO_SZ, LOGO_SZ), Image.LANCZOS)
-                    canvas = Image.new("RGBA", (LOGO_SZ, LOGO_SZ), (0, 0, 0, 0))
-                    ox = (LOGO_SZ - img.width) // 2
-                    oy = (LOGO_SZ - img.height) // 2
-                    canvas.paste(img, (ox, oy))
-                    return canvas
+                if resp.status != 200:
+                    return None
+                data = await resp.read()
+        img = Image.open(io.BytesIO(data)).convert("RGBA")
+        try:
+            os.makedirs(_LOGO_IMG_CACHE_DIR, exist_ok=True)
+            img.save(path, "PNG")
+        except Exception as e:
+            print(f"[로고 캐시] 저장 실패: {e}")
+        return _fit_logo(img)
     except Exception:
         return None
 

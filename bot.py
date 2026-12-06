@@ -54,9 +54,7 @@ async def check_owcs():
     try:
         schedules = await owcs_module.fetch_schedules()
 
-        # OWCS와 OWWC API 호출이 동시에 만료될 때 연달아 나가지 않도록 간격 확보
-        if time.time() - owwc_module._cache["updated_at"] >= owwc_module.CACHE_TTL:
-            await asyncio.sleep(65)
+        # Liquipedia 호출 간격·429 대기는 liquipedia 모듈이 모든 모듈에 걸쳐 함께 관리
 
         # ── 경기 1시간 전 알림 ───────────────────────────────
         # v3 API에 없는 위키 경기(LCQ/Seeding/Playoffs)도 포함
@@ -134,8 +132,6 @@ async def check_owcs():
                 await db.mark_owcs_notified(mid)
 
         # ── MSC 30분 전 알림 ────────────────────────────────
-        if time.time() - owcs_int_module._cache["updated_at"] >= owcs_int_module.CACHE_TTL:
-            await asyncio.sleep(65)
         msc_matches = await owcs_int_module.fetch_matches()
         if not msc_matches:
             msc_matches = await owcs_int_module.fetch_page_schedule()
