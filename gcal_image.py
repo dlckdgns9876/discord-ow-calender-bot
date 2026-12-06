@@ -160,6 +160,7 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
         draw.text((PAD, 66), f"{stage or 'OWCS'}  |  경기 결과 · 일정", font=f_sub, fill=GRAY)
 
         counts = {s: sum(1 for v in states.values() if v == s) for s in ("live", "done", "upcoming")}
+        counts["upcoming"] += sum(1 for v in states.values() if v == "waiting")
         right = f"LIVE {counts['live']}  ·  종료 {counts['done']}  ·  예정 {counts['upcoming']}"
         rw = draw.textlength(right, font=f_sub)
         draw.text((W - PAD - rw, 30), right, font=f_sub, fill=RED if counts["live"] else GRAY)
@@ -209,6 +210,12 @@ async def draw_overview(matches: list, now: datetime | None = None) -> io.BytesI
                 elif st == "pending":
                     draw.text((PAD, cy - 22), "결과 대기", font=f_status, fill=AMBER)
                     draw.text((PAD, cy + 4), f"{hhmm} 시작", font=f_meta, fill=DIM)
+                elif st == "waiting":
+                    draw.text((PAD, cy - 22), "대기", font=f_status, fill=AMBER)
+                    draw.text((PAD, cy + 4), f"앞 경기 후 · 원래 {hhmm}", font=f_meta, fill=DIM)
+                elif m.get("delay"):
+                    draw.text((PAD, cy - 24), hhmm, font=f_time, fill=AMBER)
+                    draw.text((PAD, cy + 6), f"+{m['delay']}분 지연 · {_relative(m['dt'], now)}", font=f_meta, fill=AMBER)
                 else:
                     draw.text((PAD, cy - 24), hhmm, font=f_time, fill=TEXT)
                     draw.text((PAD, cy + 6), _relative(m["dt"], now), font=f_meta, fill=GRAY)

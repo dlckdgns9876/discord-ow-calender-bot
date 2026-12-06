@@ -232,6 +232,8 @@ def _reminder_embed(m: dict, lead: int, png: bytes | None, color) -> discord.Emb
     """이미지 카드 + 알림 미리보기용 한 줄."""
     ts = int(m["dt"].timestamp())
     head = f"{m.get('emoji', '📢')} {m['title']}" if gcal_owcs.is_event(m) else gcal_owcs.matchup(m)
+    if m.get("delay") and m.get("planned_dt"):
+        head += f"\n⏳ 앞 경기가 길어져 {m['delay']}분 늦게 시작 (원래 {m['planned_dt']:%H:%M})"
     embed = discord.Embed(
         title=f"⏰ {lead}분 뒤 시작",
         description=f"{head}\n<t:{ts}:t> (<t:{ts}:R>) · [📺 SOOP]({owcs_module.SOOP_URL})",

@@ -225,7 +225,60 @@ async def fetch_matches(force: bool = False) -> list:
                     print(f"GCAL: match_time_overrides[{m['id']}] 무시: {e}")
             fixed.append(m)
         matches = fixed
-    return sorted(matches + load_events(extra), key=lambda x: x["dt"])
+    return apply_delays(sorted(matches + load_events(extra), key=lambda x: x["dt"]))
+
+
+# ── 앞 경기가 길어질 때 다음 일정 밀기 ─────────────────────
+
+MAX_BLOCK = timedelta(hours=4)
+
+
+def _break() -> timedelta:
+    try:
+        return timedelta(minutes=int(os.getenv("DELAY_BREAK_MINUTES", "10")))
+    except ValueError:
+        return timedelta(minutes=10)
+
+
+def apply_delays(items: list, now: datetime | None = None) -> list:
+    """같은 날·같은 대회(한 방송) 안에서 앞 경기가 길어지면 뒤 일정을 민다.
+    - 앞 경기가 진행 중이면 그 뒤 일정은 '대기'(waiting) → 시작 전 알림을 보류
+    - 앞 경기가 끝나면(Liquipedia에서 종료 확인 시각) + 쉬는 시간(기본 10분)부터 다음 일정 시작으로 봄
+      → 원래 시각보다 늦으면 dt 를 그만큼 미루고 delay(분), planned_dt 를 남긴다
+    - 특별 일정(발표 등)은 그 길이만큼 자리를 차지한다
+    - 같은 시각에 동시에 시작하는 경기끼리는 서로 막지 않는다"""
+    now = now or datetime.now(KST)
+    groups: dict[tuple, list] = {}
+    for m in items:
+        key = (m["dt"].date(), (m.get("label") or "").split(" · ")[0])
+        groups.setdefault(key, []).append(m)
+    out = []
+    for g in groups.values():
+        free = None          # 다음 일정이 시작할 수 있는 가장 빠른 시각
+        busy_from = None     # 진행 중인 앞 경기의 원래 시작 시각 (이보다 늦게 잡힌 일정만 대기)
+        for m in sorted(g, key=lambda x: x["dt"]):
+            m = dict(m)
+            planned = m["dt"]
+            if not m["finished"] and not (is_event(m) and now >= m["end"]):
+                if busy_from is not None and planned > busy_from:
+                    m["waiting"] = True
+                elif free is not None and free > planned:
+                    shift = free - planned
+                    m.update(planned_dt=planned, dt=free, end=m["end"] + shift,
+                             delay=int(shift.total_seconds() // 60))
+            # 다음 일정이 시작할 수 있는 시각
+            if m.get("waiting"):
+                pass                                   # 계속 대기 (busy_from 유지)
+            elif is_event(m):
+                free = m["end"]
+            elif m["finished"]:
+                fa = lp_owcs.finished_at(m["id"])
+                free = fa + _break() if fa else None
+                busy_from = None
+            elif m["dt"] <= now < m["dt"] + MAX_BLOCK:
+                busy_from = planned                    # 진행 중 (결과가 안 올라와도 4시간 뒤엔 대기 해제)
+            out.append(m)
+    return sorted(out, key=lambda x: x["dt"])
 
 
 async def _fetch_calendar(force: bool = False) -> list:
@@ -294,7 +347,7 @@ def get_reminders(matches: list, leads=REMIND_MINUTES) -> list:
     now = datetime.now(KST)
     out = []
     for m in matches:
-        if m["finished"]:
+        if m["finished"] or m.get("waiting"):      # 앞 경기가 아직 진행 중이면 보류
             continue
         left = (m["dt"] - now).total_seconds() / 60
         if left < -5:                      # 시작 5분 지나면 알림 안 함
@@ -316,7 +369,8 @@ def get_result_targets(matches: list, hours: int = 12) -> list:
 
 def get_upcoming(matches: list, days: int = 7, limit: int | None = None) -> list:
     now = datetime.now(KST)
-    up = [m for m in matches if not m["finished"] and now <= m["dt"] <= now + timedelta(days=days)]
+    up = [m for m in matches if not m["finished"] and not (is_event(m) and now >= m["end"])
+          and (m.get("waiting") or now <= m["dt"]) and m["dt"] <= now + timedelta(days=days)]
     return up[:limit] if limit else up
 
 
@@ -335,6 +389,7 @@ def schedule_lines(matches: list) -> str:
     wd = "월화수목금토일"
     return "\n".join(
         f"`{m['dt']:%m/%d}({wd[m['dt'].weekday()]}) {m['dt']:%H:%M}` "
+        + ("⏳ " if m.get("waiting") else (f"(+{m['delay']}분) " if m.get("delay") else ""))
         + (f"{m['emoji']} {m['title']}" if is_event(m) else f"{m['team1']} vs {m['team2']}")
         for m in matches
     )
@@ -347,6 +402,8 @@ def status(m: dict, now: datetime | None = None) -> str:
     now = now or datetime.now(KST)
     if m["finished"] or (is_event(m) and now >= m["end"]):
         return "done"
+    if m.get("waiting"):
+        return "waiting"
     # 캘린더의 종료 시각은 대략값(1시간 30분 등)이라 5전3선승·7전4선승은 더 길어짐 → 경기는 최소 3시간까지 진행 중으로 봄
     live_until = m["end"] if is_event(m) else max(m["end"], m["dt"] + LIVE_MIN_DURATION)
     if m["dt"] <= now < live_until:

@@ -88,8 +88,12 @@ async def draw_reminder(m: dict, lead: int, now: datetime | None = None) -> io.B
     sub = _short_label(m.get("label"))
     bo = _bo_text(m)
     f_sub = _font(FONT_REGULAR, 18)
-    draw.text((PAD, 104), _truncate(draw, sub + (f"  ·  {bo}" if bo else ""), f_sub, W - 2 * PAD),
-              font=f_sub, fill=GRAY)
+    sub = _truncate(draw, sub + (f"  ·  {bo}" if bo else ""), f_sub, W - 2 * PAD - 260)
+    draw.text((PAD, 104), sub, font=f_sub, fill=GRAY)
+    if m.get("delay") and m.get("planned_dt"):
+        note = f"앞 경기 지연 +{m['delay']}분 (원래 {m['planned_dt']:%H:%M})"
+        f_note = _font(FONT_BOLD, 17)
+        draw.text((W - PAD - draw.textlength(note, font=f_note), 104), note, font=f_note, fill=band)
 
     if event:
         draw.rounded_rectangle([PAD, 148, W - PAD, 232], radius=14, fill=EVENT_BG)
@@ -182,7 +186,9 @@ async def draw_results(results: list, upcoming: list | None = None, now: datetim
         f_up, f_time = _font(FONT_BOLD, 19), _font(FONT_REGULAR, 16)
         for m in upcoming:
             cy = y + UP_H // 2
-            draw.text((PAD, cy - 10), f"{_date(m['dt'])} {m['dt']:%H:%M}", font=f_time, fill=GRAY)
+            when = (f"{_date(m['dt'])} 앞 경기 후" if m.get("waiting")
+                    else f"{_date(m['dt'])} {m['dt']:%H:%M}" + (f" (+{m['delay']}분)" if m.get("delay") else ""))
+            draw.text((PAD, cy - 10), when, font=f_time, fill=GRAY)
             if gcal_owcs.is_event(m):
                 draw.rounded_rectangle([250, y + 8, W - PAD, y + UP_H - 8], radius=10, fill=EVENT_BG)
                 _center(draw, m["title"], f_up, (250 + W - PAD) / 2, cy - 12, PURPLE)

@@ -64,6 +64,7 @@ _state: dict = {
     "brackets":     [],     # 대진표 구조
     "discovered_at": 0.0,
     "updated_at":   0.0,
+    "finished_at":  {},     # 경기 id → 끝난 걸 처음 확인한 시각(epoch). 다음 일정 지연 계산용
 }
 _lock = asyncio.Lock()
 
@@ -364,6 +365,24 @@ def _live_soon(matches: list) -> bool:
                for m in matches)
 
 
+def _stamp_finished(new: list):
+    """이번에 새로 '종료'가 된 경기의 종료 시각을 기록 (처음 보는 경기는 기록하지 않음)."""
+    prev = {m["id"]: m["finished"] for m in _state["matches"]}
+    fa = _state.setdefault("finished_at", {})
+    now = time.time()
+    for m in new:
+        if m["finished"] and prev.get(m["id"]) is False and m["id"] not in fa:
+            fa[m["id"]] = now
+    # 오래된 기록 정리 (3일)
+    for k in [k for k, v in fa.items() if now - v > 3 * 86400]:
+        del fa[k]
+
+
+def finished_at(mid: str) -> datetime | None:
+    v = _state.get("finished_at", {}).get(mid)
+    return datetime.fromtimestamp(v, KST) if v else None
+
+
 async def _discover() -> bool:
     titles = await _list_pages()
     if titles is None:
@@ -372,6 +391,7 @@ async def _discover() -> bool:
     if texts is None:
         return False
     pages, meta, matches, brackets = _build(texts, keep_all=bool(os.getenv("LP_PAGES", "").strip()))
+    _stamp_finished(matches)
     # 진행 중 페이지의 상위 페이지 이름(Infobox)만 남겨 둔다
     _state.update(pages=pages, meta={t: meta[t] for t in meta if any(p.startswith(t) for p in pages)},
                   matches=matches, brackets=brackets, discovered_at=time.time(), updated_at=time.time())
@@ -387,6 +407,7 @@ async def _refresh() -> bool:
     if texts is None:
         return False
     _, meta, matches, brackets = _build(texts, keep_all=True)
+    _stamp_finished(matches)
     _state.update(matches=matches, brackets=brackets, updated_at=time.time())
     done = sum(1 for m in matches if m["finished"])
     print(f"Liquipedia: 경기 {len(matches)}개 갱신 (종료 {done})")
